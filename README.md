@@ -236,7 +236,39 @@ adb logcat -d -b crash
 release 包的类名被 R8 混淆成 `c5.c` 这种形式。排查时先用 `mapping.txt` 查，
 再对应回源码，否则堆栈完全不可读。
 
+## 许可
+
+本项目以 **GNU General Public License v3.0** 授权，全文见 [LICENSE](LICENSE)。
+
+这不是自选：本项目派生自 [TiebaLite](https://github.com/HuanCheng65/TiebaLite)，
+而它同样是 GPL-3.0。以下内容直接移植或改写自上游，必须保持同一许可：
+
+| 位置 | 派生内容 |
+|---|---|
+| `core/helios/` | Base32 / Hasher / XXHash / CRC32（逐行移植，约 865 行） |
+| `core/device/UIDUtil.kt` | `cuid` / `c3_aid` 生成算法 |
+| `core/net/interceptor/` | 拦截器链设计与 `tiebaclient!!!` 签名算法 |
+| `core/sign/SignEngine.kt` | 签到流程（改写自 `SingleAccountSigner`） |
+
+完整的来源、上游作者与派生范围见 [NOTICE](NOTICE)。
+
+### 对使用者的实际影响
+
+GPL-3.0 是**传染性**许可。如果你分发基于本项目的修改版：
+
+- 必须以 GPL-3.0 开源你的修改
+- 必须提供完整源码
+- 必须保留版权声明
+
+自己使用、不对外分发，则不受这些约束。
+
+### 上游的附加意愿
+
+TiebaLite 的 README 声明「本软件及源码仅供学习交流使用，严禁用于商业用途」。
+这不是 GPL 的法律条款（GPL 本身允许商用），但作为对原作者的尊重，本项目沿用这一声明。
+
 ## 免责
 
-非官方客户端，仅供个人账号的每日签到。使用本工具产生的任何后果（包括但不限于
-账号异常、签到失败）由使用者自行承担。请勿用于商业用途。
+非官方客户端，与百度公司无任何关联，不含任何破解或绕过风控的手段。
+仅供个人账号的每日签到。使用本工具产生的任何后果（包括但不限于账号异常、签到失败）
+由使用者自行承担。
