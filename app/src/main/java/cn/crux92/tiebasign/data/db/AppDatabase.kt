@@ -16,7 +16,7 @@ import androidx.room.RoomDatabase
         SignRunEntity::class,
         ForumEntity::class,
     ],
-    version = 2,
+    version = 4,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -50,6 +50,41 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE UNIQUE INDEX IF NOT EXISTS `index_forum_uid_forumId` " +
                         "ON `forum` (`uid`, `forumId`)"
+                )
+            }
+        }
+
+        /**
+         * v2 → v3：关注吧表增加 `sortIndex`，用于保持服务端返回顺序。
+         *
+         * 存量数据没有下标，统一填 0；下次刷新列表时会重新写入正确顺序。
+         * 用户看不到明显差异——列表会短暂按 `id` 排序，刷新后即恢复。
+         */
+        val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `forum` ADD COLUMN `sortIndex` INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+        /**
+         * v3 → v4：关注吧表补充展示字段（头像 / 成员数 / 主题数 / 等级名）。
+         *
+         * 存量数据填默认值，详情页会先显示为空，用户手动刷新或下次冷启动同步后补齐。
+         */
+        val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `forum` ADD COLUMN `avatar` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `forum` ADD COLUMN `memberCount` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `forum` ADD COLUMN `threadNum` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `forum` ADD COLUMN `levelName` TEXT NOT NULL DEFAULT ''"
                 )
             }
         }

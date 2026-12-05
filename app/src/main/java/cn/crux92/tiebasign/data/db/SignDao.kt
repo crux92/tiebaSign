@@ -37,6 +37,22 @@ interface SignDao {
     suspend fun getSignedForumIdsToday(uid: String, dayKey: String): List<String>
 
     /**
+     * 该账号今天在某个吧的最近一条记录。
+     *
+     * 详情页用它显示单个吧的状态：先看今天有没有签过，再看服务端标记。
+     * `ORDER BY id DESC LIMIT 1` 保证同一天多次尝试时取最新结果。
+     */
+    @Query(
+        "SELECT * FROM sign_record WHERE uid = :uid AND forumId = :forumId " +
+            "AND dayKey = :dayKey ORDER BY id DESC LIMIT 1"
+    )
+    suspend fun getLatestRecordOfForumToday(
+        uid: String,
+        forumId: String,
+        dayKey: String,
+    ): SignRecordEntity?
+
+    /**
      * 清理历史。
      *
      * `dayKey` 是 `yyyyMMdd` 定长字符串，字典序与时间序一致，可以直接用 `<` 比较；

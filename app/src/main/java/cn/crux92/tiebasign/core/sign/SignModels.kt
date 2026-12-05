@@ -10,6 +10,14 @@ data class ForumTarget(
     val level: Int,
     /** 服务端标记今天已签（`is_sign == 1`） */
     val alreadySigned: Boolean,
+    /** 吧头像 URL，`forumGuide` 的 `avatar` 字段 */
+    val avatar: String = "",
+    /** 成员数 */
+    val memberCount: Int = 0,
+    /** 主题数 */
+    val threadNum: Int = 0,
+    /** 等级名，如「日以继日」 */
+    val levelName: String = "",
 )
 
 /** 签到过程中的实时回调，服务层用它驱动通知 */

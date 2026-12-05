@@ -10,23 +10,31 @@ import kotlinx.coroutines.flow.Flow
 interface ForumDao {
 
     /**
-     * 按等级降序、同级按吧名升序。
+     * 按服务端返回顺序输出。
      *
-     * 与 TiebaLite 的签到顺序一致：等级高的吧先签（这些吧通常是自己最常去的）。
-     * 服务端 `forumGuide` 用 `sort_type=3` 返回的顺序不保证稳定，
-     * 所以在本地显式排序，避免每次刷新后列表跳动。
+     * TiebaLite 不做客户端排序，直接沿用 `forumGuide` 的顺序
+     * （大致是「最近访问优先」）。这个顺序比按等级排更接近使用习惯。
+     *
+     * `sortIndex` 是写入时记录的下标，`id` 作为次级键保证稳定性。
      */
     @Query(
         "SELECT * FROM forum WHERE uid = :uid " +
-            "ORDER BY level DESC, forumName ASC"
+            "ORDER BY sortIndex ASC, id ASC"
     )
     fun observeByUid(uid: String): Flow<List<ForumEntity>>
 
     @Query(
         "SELECT * FROM forum WHERE uid = :uid " +
-            "ORDER BY level DESC, forumName ASC"
+            "ORDER BY sortIndex ASC, id ASC"
     )
     suspend fun getByUid(uid: String): List<ForumEntity>
+
+    /** 单个吧的信息，供详情页使用 */
+    @Query("SELECT * FROM forum WHERE uid = :uid AND forumId = :forumId LIMIT 1")
+    fun observeByForumId(uid: String, forumId: String): Flow<ForumEntity?>
+
+    @Query("SELECT * FROM forum WHERE uid = :uid AND forumId = :forumId LIMIT 1")
+    suspend fun getByForumId(uid: String, forumId: String): ForumEntity?
 
     /**
      * 冲突时替换。
@@ -50,4 +58,18 @@ interface ForumDao {
 
     @Query("DELETE FROM forum WHERE uid = :uid AND forumId IN (:forumIds)")
     suspend fun deleteByForumIds(uid: String, forumIds: List<String>)
+
+    /**
+     * 把该账号所有吧的「已签」标记清空。
+     *
+     * 冷启动时调用：`serverSigned` 是上一次同步的持久化结果，
+     * 昨天的 `true` 会一直留到今天，导致界面显示「今日已签到」而实际没签。
+     * 清零后由后续的 `syncForums` 填入服务端最新状态。
+     */
+    @Query("UPDATE forum SET serverSigned = 0 WHERE uid = :uid")
+    suspend fun clearServerSigned(uid: String)
+
+    /** 把单个吧标记为已签，供详情页签到后同步首页状态 */
+    @Query("UPDATE forum SET serverSigned = 1 WHERE uid = :uid AND forumId = :forumId")
+    suspend fun markSigned(uid: String, forumId: String)
 }

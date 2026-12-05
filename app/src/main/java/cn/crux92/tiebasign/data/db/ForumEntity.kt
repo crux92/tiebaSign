@@ -28,4 +28,26 @@ data class ForumEntity(
     val serverSigned: Boolean = false,
     /** 同步时间戳，用于判断快照是否过期 */
     val syncedAt: Long = 0L,
+    /**
+     * 服务端返回顺序。
+     *
+     * TiebaLite 不做客户端排序，直接按 `forumGuide` 的返回顺序渲染，
+     * 这个顺序大致是「最近访问优先」，比按等级排更符合使用习惯。
+     *
+     * Room 无法保证 `INSERT` 后的查询顺序，必须显式存下标再 `ORDER BY sortIndex`。
+     *
+     * `@ColumnInfo(defaultValue = "0")` 不是可选的：SQLite 的
+     * `ALTER TABLE ADD COLUMN` 要求 NOT NULL 列必须带默认值，否则迁移无法给
+     * 存量行填值。Room 会用这个声明生成 schema 并校验迁移后的表结构，
+     * 两边必须一致，否则升级时报「Migration didn't properly handle」。
+     */
+    @ColumnInfo(name = "sortIndex", defaultValue = "0") val sortIndex: Int = 0,
+    /** 吧头像 URL */
+    @ColumnInfo(name = "avatar", defaultValue = "") val avatar: String = "",
+    /** 成员数 */
+    @ColumnInfo(name = "memberCount", defaultValue = "0") val memberCount: Int = 0,
+    /** 主题数 */
+    @ColumnInfo(name = "threadNum", defaultValue = "0") val threadNum: Int = 0,
+    /** 等级名，如「日以继日」 */
+    @ColumnInfo(name = "levelName", defaultValue = "") val levelName: String = "",
 )
