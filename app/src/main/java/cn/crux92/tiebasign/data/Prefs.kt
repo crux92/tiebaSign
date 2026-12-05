@@ -75,14 +75,20 @@ class Prefs(private val context: Context) {
     }
 
     /**
-     * 原子地抢占「今天的自动签到权」。
+     * 原子地抢占「今天首次启动」。
      *
-     * [key] 形如 `yyyyMMdd#uid`，按账号隔离，避免多账号下 A 签过导致 B 不再自动签。
+     * [key] 形如 `yyyyMMdd#uid`，按账号隔离，避免多账号下 A 签过导致 B 不初始化。
      *
-     * 返回 true 表示本次调用拿到执行权，调用方应立即发起签到；
-     * 返回 false 表示今天这个账号已经发起过了。
+     * 一个标记同时承担两件事：
+     *  1. 冷启动时把界面重置为「全新一天」，所有吧先显示未签到
+     *  2. 决定本次是否触发自动签到
      *
-     * 用 DataStore 的 `edit` 保证读改写原子，避免快速双击启动时重复签到。
+     * 合成一个标记是刻意的：若分开，会出现「界面重置了但没签到」
+     * 或「签了但界面还显示昨天的结果」这类不一致。
+     *
+     * 返回 true 表示本次拿到执行权；false 表示今天已经初始化过。
+     *
+     * 用 DataStore 的 `edit` 保证读改写原子，避免快速双击启动时重复触发。
      */
     suspend fun tryClaimDailyAutoSign(key: String): Boolean {
         var claimed = false

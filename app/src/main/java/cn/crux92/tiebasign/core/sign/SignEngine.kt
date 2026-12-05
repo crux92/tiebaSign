@@ -288,6 +288,10 @@ class SignEngine(private val ports: SignPorts) {
                         forumName = f.forumName,
                         level = f.levelId,
                         alreadySigned = f.isSign == 1,
+                        avatar = f.avatar,
+                        memberCount = f.memberCount,
+                        threadNum = f.threadNum,
+                        levelName = f.levelName,
                     )
                 }
             }

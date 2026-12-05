@@ -180,23 +180,54 @@ class HomeViewModel @Inject constructor(
     }
 
     /**
-     * 状态优先级：本轮结果 > 服务端 `is_sign` 标记 > 未签到。
+     * 状态判定的优先级：**服务端 `is_sign` > 本轮记录 > 未签到**。
      *
-     * 本轮结果最可信：签到刚结束时快照还是签到前的旧数据，
-     * 只看服务端标记会把刚签成功的吧显示成「未签到」。
+     * 为什么服务端优先：本地 `sign_record` 是历史积累，可能包含昨天的结果；
+     * 而用户关心的是「此刻服务端认为这个吧签没签」。只信本地会出现
+     * 「显示已签到、实际没签」或「显示未签到、实际已签」。
+     *
+     * 本轮记录只在服务端没给标记时兜底（例如刚签完，快照还没刷新）。
      */
-    private fun resolveStatus(rec: SignRecordEntity?, serverSigned: Boolean): Int =
-        rec?.status ?: if (serverSigned) SignStatus.ALREADY_SIGNED else SignStatus.PENDING
+    private fun resolveStatus(rec: SignRecordEntity?, serverSigned: Boolean): Int = when {
+        serverSigned -> SignStatus.ALREADY_SIGNED
+        rec?.status == SignStatus.SUCCESS -> SignStatus.SUCCESS
+        rec?.status == SignStatus.ALREADY_SIGNED -> SignStatus.ALREADY_SIGNED
+        rec?.status == SignStatus.FAILED -> SignStatus.FAILED
+        else -> SignStatus.PENDING
+    }
 
+    /**
+     * 状态文案。
+     *
+     * 刻意不显示「经验 +N」：那个值来自签到成功那一刻的响应，是历史快照，
+     * 不代表「今天此刻的状态」。而且等级进度条本身没有真实经验数据，
+     * 显示经验值只会让人误以为进度是准确的。
+     *
+     * 用户只想知道「签没签」，所以统一成「今日已签到」。
+     */
     private fun resolveStatusText(rec: SignRecordEntity?, serverSigned: Boolean): String =
-        when (rec?.status) {
-            SignStatus.SUCCESS -> rec.bonusPoint?.let { "已签到 · 经验 +$it" } ?: "已签到"
-            SignStatus.ALREADY_SIGNED -> "今日已签"
-            SignStatus.FAILED -> rec.errorMsg?.let { "失败：$it" } ?: "签到失败"
-            else -> if (serverSigned) "今日已签" else "未签到"
+        when {
+            // 失败要保留原因：用户需要区分「网络问题」和「吧被禁言」
+            rec?.status == SignStatus.FAILED && !serverSigned ->
+                rec.errorMsg?.let { "失败：$it" } ?: "签到失败"
+
+            serverSigned || rec?.status == SignStatus.SUCCESS ||
+                rec?.status == SignStatus.ALREADY_SIGNED -> "今日已签到"
+
+            else -> "未签到"
         }
 
     // ---------------- 运行状态 ----------------
+
+    /**
+     * 列表滚动位置。
+     *
+     * 存在 ViewModel 而不是 `rememberLazyListState`：进入详情页时 HomePage 的
+     * 组合树会被销毁，`remember` 的值随之丢失，返回后列表跳回顶部。
+     * ViewModel 绑定 Activity 的 ViewModelStore，切页面不销毁，位置得以保留。
+     */
+    var scrollIndex: Int = 0
+    var scrollOffset: Int = 0
 
     /** 是否正在签到（跨组件共享，磁贴/自动签触发的也能反映到这里） */
     val running: StateFlow<Boolean> = SignRunState.running

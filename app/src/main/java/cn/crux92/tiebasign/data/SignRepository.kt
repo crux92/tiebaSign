@@ -121,6 +121,79 @@ class SignRepository(
     fun observeForums(uid: String): Flow<List<ForumEntity>> =
         if (uid.isBlank()) flowOf(emptyList()) else forumDao.observeByUid(uid)
 
+    /** 单个吧的快照，供详情页使用 */
+    suspend fun forumById(uid: String, forumId: String): ForumEntity? =
+        if (uid.isBlank()) null else forumDao.getByForumId(uid, forumId)
+
+    /**
+     * 标记单个吧为「已签」。
+     *
+     * 详情页签完后调用，让首页列表无需手动刷新就能反映最新状态 ——
+     * 首页的状态判定以 `serverSigned` 为准，改这里即可。
+     */
+    suspend fun markForumSigned(uid: String, forumId: String) {
+        if (uid.isBlank() || forumId.isBlank()) return
+        runCatching { forumDao.markSigned(uid, forumId) }
+    }
+
+    /**
+     * 冷启动时重置界面状态：清空所有吧的「已签」标记。
+     *
+     * `serverSigned` 是上次同步的持久化结果，昨天的 `true` 会残留到今天，
+     * 让界面误显示「今日已签到」。清零后先呈现「未签到」，
+     * 再由 [syncForums] 拉服务端最新状态填入。
+     */
+    suspend fun resetDailySignState(uid: String) {
+        if (uid.isBlank()) return
+        runCatching { forumDao.clearServerSigned(uid) }
+    }
+
+    /** 该账号今天在这个吧的签到记录（取最近一条） */
+    suspend fun recordOfForumToday(
+        uid: String,
+        forumId: String,
+        dayKey: String,
+    ): SignRecordEntity? = signDao.getLatestRecordOfForumToday(uid, forumId, dayKey)
+
+    /**
+     * 记录详情页的单吧签到结果。
+     *
+     * 单独插一条记录（而不是并入某个 run），让它和首页列表共用同一份数据源。
+     * `runId` 留 0，表示「不属于任何一次完整签到」。
+     */
+    suspend fun recordSingleSign(
+        account: AccountEntity,
+        forumId: String,
+        forumName: String,
+        result: cn.crux92.tiebasign.core.sign.SingleSignResult,
+    ) {
+        val dayKey = DayKey.today()
+        val existing = signDao.getLatestRecordOfForumToday(account.uid, forumId, dayKey)
+        // 已经成功过就不重复写，避免列表里堆多条
+        if (existing?.status == cn.crux92.tiebasign.data.db.SignStatus.SUCCESS) return
+
+        val record = SignRecordEntity(
+            runId = 0,
+            uid = account.uid,
+            dayKey = dayKey,
+            forumId = forumId,
+            forumName = forumName,
+            status = when (result) {
+                is cn.crux92.tiebasign.core.sign.SingleSignResult.Success ->
+                    cn.crux92.tiebasign.data.db.SignStatus.SUCCESS
+
+                cn.crux92.tiebasign.core.sign.SingleSignResult.AlreadySigned ->
+                    cn.crux92.tiebasign.data.db.SignStatus.ALREADY_SIGNED
+
+                else -> cn.crux92.tiebasign.data.db.SignStatus.FAILED
+            },
+            bonusPoint = (result as? cn.crux92.tiebasign.core.sign.SingleSignResult.Success)
+                ?.bonusPoint,
+            createdAt = System.currentTimeMillis(),
+        )
+        runCatching { signDao.insertRecords(listOf(record)) }
+    }
+
     /** 快照是否还新鲜（[maxAgeMillis] 内） */
     suspend fun forumsAreStale(uid: String, maxAgeMillis: Long = FORUM_SNAPSHOT_TTL): Boolean {
         if (uid.isBlank()) return true
@@ -170,6 +243,10 @@ class SignRepository(
                         forumName = f.forumName,
                         level = f.levelId,
                         alreadySigned = f.isSign == 1,
+                        avatar = f.avatar,
+                        memberCount = f.memberCount,
+                        threadNum = f.threadNum,
+                        levelName = f.levelName,
                     )
                 }
             }
@@ -214,7 +291,9 @@ class SignRepository(
         runCatching { forumDao.deleteByUid(uid) }
         runCatching {
             forumDao.insertAll(
-                unique.values.map {
+                // 用 withIndex 记录服务端返回顺序：
+                // Room 不保证 INSERT 后的查询顺序，必须存下标再 ORDER BY。
+                unique.values.withIndex().map { (index, it) ->
                     ForumEntity(
                         uid = uid,
                         forumId = it.forumId,
@@ -222,6 +301,11 @@ class SignRepository(
                         level = it.level,
                         serverSigned = it.alreadySigned,
                         syncedAt = now,
+                        sortIndex = index,
+                        avatar = it.avatar,
+                        memberCount = it.memberCount,
+                        threadNum = it.threadNum,
+                        levelName = it.levelName,
                     )
                 }
             )

@@ -20,6 +20,7 @@ import cn.crux92.tiebasign.core.sign.DayKey
 import cn.crux92.tiebasign.data.Prefs
 import cn.crux92.tiebasign.data.SignRepository
 import cn.crux92.tiebasign.service.SignService
+import cn.crux92.tiebasign.ui.page.forum.ForumDetailPage
 import cn.crux92.tiebasign.ui.page.home.HomePage
 import cn.crux92.tiebasign.ui.page.login.LoginPage
 import cn.crux92.tiebasign.ui.page.settings.SettingsPage
@@ -28,11 +29,14 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-/** 极简手写路由：三个页面，不需要引入导航库 */
+/** 极简手写路由：四个页面，不需要引入导航库 */
 sealed interface Screen {
     data object Home : Screen
     data object Login : Screen
     data object Settings : Screen
+
+    /** 吧详情页，只展示基本信息与签到入口 */
+    data class ForumDetail(val forumId: String) : Screen
 }
 
 @AndroidEntryPoint
@@ -97,26 +101,48 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 每日首次打开自动签到。
+     * 每日首次冷启动的统一入口。
      *
-     * 用 [Prefs.tryClaimDailyAutoSign] 做原子抢占：
-     *  - 同一天第二次打开不会重复签
-     *  - 快速双启动/多实例并发也不会重复签
+     * 一个标记（[Prefs.tryClaimDailyAutoSign]）同时驱动两件事：
+     *  1. **重置界面状态** —— 清空所有吧的「已签」标记。`serverSigned` 是上次
+     *     同步的持久化结果，昨天的 `true` 会残留到今天，让界面误显示
+     *     「今日已签到」而实际没签。
+     *  2. **触发自动签到** —— 若用户在设置里开启了自动签。
      *
-     * 只在冷启动（`savedInstanceState == null`）触发，避免旋转屏幕、切深色模式时误触发。
+     * 合成一个标记是刻意的：分开会出现「重置了但没签」或「签了但界面是昨天的」
+     * 这类不一致。
+     *
+     * 只在冷启动（`savedInstanceState == null`）触发，避免转屏、切深色模式时误跑。
      */
     private fun maybeAutoSign() {
         lifecycleScope.launch {
-            // 未登录时不抢当天的名额，否则登录后当天就无法自动签了
+            // 未登录时不抢当天的名额，否则登录后当天就无法初始化了
             val account = runCatching { repository.currentAccount() }.getOrNull() ?: return@launch
             if (account.uid.isBlank() || account.bduss.isBlank()) return@launch
 
-            if (!prefs.autoSignEnabled()) return@launch
-
             // 按「日期#账号」抢占，多账号互不干扰
             val key = "${DayKey.today()}#${account.uid}"
-            val claimed = prefs.tryClaimDailyAutoSign(key)
-            if (claimed) {
+            val firstLaunchToday = prefs.tryClaimDailyAutoSign(key)
+
+            if (!firstLaunchToday) return@launch
+
+            // ---- 今天第一次启动：先重置为「全新一天」 ----
+            runCatching { repository.resetDailySignState(account.uid) }
+
+            // ---- 拉服务端真实状态 ----
+            // 两种情况需要立即同步：
+            //  a) 开启自动签到：先拿到准确基线，签完再更新一次
+            //  b) 老版本升级上来：forum 表缺 avatar/memberCount 等字段，
+            //     不拉一次详情页会一直是空的
+            val needInitialSync = prefs.autoSignEnabled() ||
+                runCatching { repository.forumsAreStale(account.uid, 0L) }.getOrDefault(false)
+
+            if (needInitialSync) {
+                runCatching { repository.syncForums(account) }
+            }
+
+            // ---- 自动签到 ----
+            if (prefs.autoSignEnabled()) {
                 SignService.start(this@MainActivity, account.id)
             }
         }
@@ -132,10 +158,11 @@ class MainActivity : ComponentActivity() {
 private fun SignApp() {
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
 
-    when (screen) {
+    when (val current = screen) {
         Screen.Home -> HomePage(
             onNavigateLogin = { screen = Screen.Login },
             onNavigateSettings = { screen = Screen.Settings },
+            onNavigateForum = { forumId -> screen = Screen.ForumDetail(forumId) },
         )
 
         Screen.Login -> LoginPage(
@@ -144,6 +171,11 @@ private fun SignApp() {
         )
 
         Screen.Settings -> SettingsPage(
+            onBack = { screen = Screen.Home },
+        )
+
+        is Screen.ForumDetail -> ForumDetailPage(
+            forumId = current.forumId,
             onBack = { screen = Screen.Home },
         )
     }

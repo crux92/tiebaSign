@@ -25,8 +25,12 @@ object AppModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, AppDatabase.DB_NAME)
-            // v1 老用户升级：只新增 forum 表，不动既有数据
-            .addMigrations(AppDatabase.MIGRATION_1_2)
+            // v1 老用户升级链：新增 forum 表 → 补 sortIndex → 补展示字段
+            .addMigrations(
+                AppDatabase.MIGRATION_1_2,
+                AppDatabase.MIGRATION_2_3,
+                AppDatabase.MIGRATION_3_4,
+            )
             .build()
 
     @Provides

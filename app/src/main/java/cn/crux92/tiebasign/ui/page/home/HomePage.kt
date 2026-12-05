@@ -1,6 +1,7 @@
 package cn.crux92.tiebasign.ui.page.home
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -45,6 +47,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +70,7 @@ import cn.crux92.tiebasign.ui.widget.SectionCard
 fun HomePage(
     onNavigateLogin: () -> Unit,
     onNavigateSettings: () -> Unit,
+    onNavigateForum: (String) -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val account by viewModel.account.collectAsState()
@@ -90,6 +94,22 @@ fun HomePage(
     // 回到前台时重算权限：用户可能刚从系统设置里打开
     LaunchedEffect(Unit) { notifPermission.refresh() }
 
+    // 从 ViewModel 恢复滚动位置：进详情页会销毁本页组合树，
+    // rememberLazyListState 的值会丢，位置存在 ViewModel 里才不会跳回顶部。
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = viewModel.scrollIndex,
+        initialFirstVisibleItemScrollOffset = viewModel.scrollOffset,
+    )
+    // 持续记录当前位置，供下次重建时恢复
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }.collect { (index, offset) ->
+            viewModel.scrollIndex = index
+            viewModel.scrollOffset = offset
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -104,6 +124,7 @@ fun HomePage(
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
@@ -173,7 +194,7 @@ fun HomePage(
                     }
                 } else {
                     items(forumList.forums, key = { it.forumId }) { row ->
-                        ForumRowItem(row)
+                        ForumRowItem(row, onClick = { onNavigateForum(row.forumId) })
                     }
                 }
             } else {
@@ -390,7 +411,7 @@ private fun ForumListHeader(
 }
 
 @Composable
-private fun ForumRowItem(row: ForumRow) {
+private fun ForumRowItem(row: ForumRow, onClick: () -> Unit = {}) {
     val (icon, tint) = when (row.status) {
         SignStatus.SUCCESS -> Icons.Rounded.CheckCircle to MaterialTheme.colorScheme.tertiary
         SignStatus.ALREADY_SIGNED -> Icons.Rounded.CheckCircle to
@@ -403,6 +424,7 @@ private fun ForumRowItem(row: ForumRow) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(onClick = onClick)
             .padding(horizontal = 24.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
