@@ -7,6 +7,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-06
+
+### Added
+
+- **吧详情页.** Tapping a forum in the home list opens a page with its avatar,
+  name, level, member count and thread count, plus a button to sign that one
+  forum. `SingleForumSigner` signs a single forum without running the whole
+  engine, so 补签 one forum does not trigger a 187-forum pass.
+- **Forum display fields.** `forumGuide` already returned `avatar`,
+  `member_count`, `thread_num` and `level_name`, but `ForumEntity` persisted
+  only four columns, so the detail page had nothing real to show. The four
+  fields are now stored; database goes to v4 with an additive migration.
+- **Coil 2.7.0** for avatar loading. Only image dependency in the project;
+  2.x is the last stable line.
+
+### Fixed
+
+- **List showed 已签到 for forums not signed today.** `forum.serverSigned` is
+  persisted, so yesterday's `true` survived into today. Only a fresh snapshot
+  could clear it, and that only happened after a full signing run.
+
+  Cold start now calls `resetDailySignState()` to clear every flag, then
+  `syncForums()` to fetch the real `is_sign`. Status resolution also flipped to
+  prefer the server flag over the local record; the local record is history and
+  may hold yesterday's result.
+
+  The daily claim key drives both the reset and the auto-sign trigger. One
+  marker avoids the split states: reset without signing, or signing while the
+  UI still shows yesterday.
+
+- **Status text showed 经验 +N.** That number came from the sign response at the
+  moment of signing, describing the past rather than the current state. The
+  level bar has no real progress data either, so the number implied an accuracy
+  that did not exist. Text is now 今日已签到 / 未签到, with the failure reason
+  kept for failed forums.
+
+- **Scroll position lost after returning from a forum.** Entering the detail
+  page destroys the home composable tree, so `rememberLazyListState` lost its
+  value and a 187-row list jumped back to the top. The position now lives in
+  `HomeViewModel`, which outlives the screen switch.
+
+- **System back gesture exited the app.** The app uses hand-written routing, not
+  Navigation Compose, so without a `BackHandler` the gesture finished the
+  Activity and dropped the user on the launcher. `BackHandler(onBack = onBack)`
+  now routes gesture, toolbar arrow and hardware back through the same callback.
+
+- **Detail page button wrapped onto two lines.** A fixed 88dp width could not
+  fit 已签到 at large system font sizes. The button is now full width.
+
+- **Detail page showed the forum name twice.** The toolbar title repeated the
+  name already shown in the content area, and a long name filled the whole bar.
+  The toolbar now carries only the back arrow; the name moved into the content
+  area at `titleMedium`, free to wrap.
+
+### Changed
+
+- **Launcher icon flattened.** The foreground drew a second rounded rectangle at
+  16% white over a flat blue background, reading as a button inside a button.
+  The inner frame is gone; the background is a vertical gradient
+  (#2E5BC7 → #4F8BF5) and the check is a stroked path with round caps instead of
+  a filled polygon. Pre-API-26 fallbacks drop the frame too, keeping a solid
+  fill since their vector drawables cannot express gradients.
+
+- Detail page drops the separate 签到状态 card: the button itself already says
+  whether the forum is signed, so the card only repeated it.
+
+### Removed
+
+- `ForumDetailState.statusText` and the 经验 +N formatting, now that the status
+  card is gone and the button carries the state.
+
 ## [1.2.1] - 2026-12-05
 
 ### Fixed
@@ -112,7 +183,8 @@ Its feature set is included in this entry.
   every first run.
 - A stalled acquire no longer locks the UI in "signing" forever.
 
-[Unreleased]: https://github.com/crux92/tiebaSign/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/crux92/tiebaSign/compare/v1.4.2...HEAD
+[1.4.2]: https://github.com/crux92/tiebaSign/compare/v1.2.1...v1.4.2
 [1.2.1]: https://github.com/crux92/tiebaSign/compare/v1.1.0...v1.2.1
 [1.1.0]: https://github.com/crux92/tiebaSign/releases/tag/v1.1.0
 

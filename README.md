@@ -4,9 +4,9 @@
 只做一件事：登录一次，之后每天把关注的吧签一遍，告诉你成功几个、失败几个。
 
 - 包名 `cn.crux92.tiebasign`，与原版互不冲突，可共存安装
-- 体积 1.62 MB（release，R8 混淆后）
+- 体积 1.71 MB（release，R8 混淆后）
 - 最低 Android 7.0（API 24），目标 API 36
-- 当前版本 **1.2.1**，变更见 [CHANGELOG.md](CHANGELOG.md)
+- 当前版本 **1.4.2**，变更见 [CHANGELOG.md](CHANGELOG.md)
 
 > **非官方客户端。** 所有请求与官方客户端保持一致，不含任何绕过风控的自动化手段。
 > 仅限个人账号自用。
@@ -15,13 +15,14 @@
 
 | 有 | 没有 |
 |---|---|
-| 网页登录（BDUSS / STOKEN） | 浏览帖子、吧页面 |
+| 网页登录（BDUSS / STOKEN） | 浏览帖子、吧页面内容 |
 | 关注吧列表 + 每个吧的今日状态 | 发帖、回复 |
 | 一键签到（`msign` 批量 + 逐个回落） | 图片、视频、表情 |
 | 单个吧失败跳过并记录原因 | 多账号并发签到 |
-| 每日首次打开自动签 | 定时任务（`AlarmManager`） |
-| 登录态失效检测 + 一键重登 | 主题商店 |
-| 快捷磁贴、开机补签 | 广告、埋点 |
+| **吧详情页**（头像、成员数、主题数、单吧签到） | 定时任务（`AlarmManager`） |
+| 每日首次打开自动签 | 主题商店 |
+| 登录态失效检测 + 一键重登 | 广告、埋点 |
+| 快捷磁贴、开机补签 | — |
 | 通知权限引导 | — |
 
 ## 快速开始
@@ -83,10 +84,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-offline.ps1
 │   │   │   │   ├── device/      设备指纹（cuid / c3_aid / OAID / 屏幕）
 │   │   │   │   ├── helios/      百度 helios 哈希算法（原样移植，勿改）
 │   │   │   │   ├── net/         Retrofit + 7 个接口 + 拦截器链
-│   │   │   │   └── sign/        签到引擎、状态机、错误分类
+│   │   │   │   └── sign/        签到引擎、单吧签到、状态机、错误分类
 │   │   │   ├── data/            Room（账号/批次/明细/关注吧）+ DataStore
 │   │   │   ├── service/         前台服务、快捷磁贴、开机接收器
-│   │   │   └── ui/              Compose：首页 / 登录 / 设置
+│   │   │   └── ui/              Compose：首页 / 吧详情 / 登录 / 设置
 │   │   └── res/
 │   └── schemas/                 Room 导出 schema（入库，用于校验迁移）
 ├── scripts/
@@ -112,6 +113,48 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-offline.ps1
 关键设计：**单个吧失败不中断整轮**。失败只记一条 `FAILED` 记录（含错误码和原因），
 继续下一个，最后汇总。只有「登录态刷新失败」「拉列表失败」这类无意义继续的情况
 才会整体终止。
+
+## 吧详情页
+
+点首页列表里的吧名进入，只展示吧的信息和签到入口：
+
+```
+← 逆水寒ol
+
+[真实头像]  逆水寒ol
+            Lv.14  日以继日
+            245.3万成员 · 8.2万主题
+
+[           签到           ]
+```
+
+- **数据不额外请求**。头像、成员数、主题数、等级名都来自 `forumGuide`，
+  已在冷启动同步时存进 `forum` 表，进页面零延迟
+- **单吧签到**用 `SingleForumSigner`，只签这一个吧，不跑整轮引擎
+- 签到成功后调 `markForumSigned` 更新 `serverSigned`，返回首页列表立即反映
+- 不显示帖子内容：本 App 的定位只是签到，加帖子列表会把体积和复杂度拉回去
+
+## 每日状态与冷启动
+
+首页状态以**服务端的 `is_sign` 为准**，不是本地记录。
+
+`forum.serverSigned` 是持久化字段，昨天的 `true` 会残留到今天。所以每日首次
+冷启动会：
+
+```
+抢占 yyyyMMdd#uid
+  ├─ resetDailySignState()  清空所有吧的 serverSigned
+  ├─ syncForums()           拉 forumGuide，填回服务端真实 is_sign
+  └─ 若开启自动签 → SignService.start()
+```
+
+一个标记同时驱动重置和签到触发，避免「重置了但没签」「签了但界面是昨天的」这类不一致。
+
+状态判定优先级：**服务端 `is_sign` > 本轮记录 > 未签到**。本地 `sign_record` 是历史，
+可能含昨天结果，只在服务端没给标记时兜底。
+
+状态文案不显示「经验 +N」：那个值来自签到成功那一刻的响应，是历史快照，
+不代表当前状态。用户只需要知道「今日已签到」还是「未签到」。
 
 ## 版本组合
 
@@ -144,6 +187,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-offline.ps1
 
 5. **多账号不并发。** 数据层支持多账号，但 `SignEngine` 有 `Mutex`，
    同一时刻只跑一个任务。
+
+6. **详情页不显示等级进度条。** `forumGuide` 只返回 `level_id`（等级数字），
+   没有经验值和升级阈值，画进度条只能臆造比例。真实进度要走 protobuf 的
+   `getforumdetail`，会引入 Wire 依赖（体积 +约 2MB）。当前只显示 `Lv.N` 文字。
+
+7. **唯一图片依赖是 Coil。** 只用于吧头像，取 2.7.0（2.x 最后一个稳定版）；
+   3.x API 有 breaking change，在这个用途上没有收益。
 
 ## 构建脚本注记
 
