@@ -6,6 +6,7 @@
 - 包名 `cn.crux92.tiebasign`，与原版互不冲突，可共存安装
 - 体积 1.62 MB（release，R8 混淆后）
 - 最低 Android 7.0（API 24），目标 API 36
+- 当前版本 **1.2.1**，变更见 [CHANGELOG.md](CHANGELOG.md)
 
 > **非官方客户端。** 所有请求与官方客户端保持一致，不含任何绕过风控的自动化手段。
 > 仅限个人账号自用。
@@ -171,6 +172,69 @@ checkout 后文件被改写、`git status` 永远显示有改动。本仓库已�
 数据库名 `tebasign.db` 与项目名拼写不一致是**有意为之**：v1.1.0 的 APK 已用它建库，
 改名会让已安装用户读不到自己已有的账号和签到历史。要改必须配套写一个
 「把旧库文件重命名为新名」的迁移逻辑，不值得为此冒丢数据的风险。
+
+## 网络层设计约束（改代码前必读）
+
+这部分是踩过坑总结出来的，改动前请先理解原因，否则很容易重新引入崩溃。
+
+### 拦截器不能抛异常
+
+`FailureResponseInterceptor` **只写响应头，不抛异常**。
+
+原因：Retrofit 的 `suspend` 接口在 OkHttp 的回调线程上恢复协程。如果协程此刻已经
+结束或被取消，`resumeWithException` 找不到接收者，异常会直接交给线程的
+`uncaughtExceptionHandler` —— 进程崩溃。调用方的 `try/catch` 完全接不住，
+因为根本不在同一个调用栈上。
+
+线上真实崩溃栈：
+
+```
+FATAL EXCEPTION: OkHttpClient Dispatcher
+TiebaApiException: 亲，你之前已经签过了
+  at FailureResponseInterceptor.intercept
+  at okhttp3.internal.connection.RealCall
+```
+
+正确做法是：拦截器把 `error_code` / `error_msg` 写进响应头，
+由调用方在 `await()` 之后检查 Bean 的 `errorCode` 字段，**在自己的协程里抛**。
+
+### HTTP 头只能是 ASCII
+
+错误消息（如「亲，你之前已经签过了」）写进响应头前必须 URL 编码。
+否则 OkHttp 抛 `IllegalArgumentException: Unexpected char 0x4eb2` ——
+同样发生在 OkHttp 线程，同样崩溃。
+
+还原用 `TiebaFailureMarker.errorMessageOf()`。
+
+### 各接口的 error_code 类型不一致
+
+| Bean | 类型 |
+|---|---|
+| `SignResultBean` / `MSignBean` / `LoginBean` / `InitNickNameBean` | `String?` |
+| `ForumGuideBean` | `Int` |
+| `GetForumListBean` | `String` |
+
+拦截器用 `JsonParser` 读原始 JSON，不用固定类型反序列化，否则会漏判。
+
+### 340006 不表示登录失效
+
+它表示「今天已签」。曾同时出现在 `AuthFailure.AUTH_ERROR_CODES` 和
+`SignEngine.ALREADY_SIGNED_CODES` 里，导致签一个已签的吧会误弹「请重新登录」。
+
+`AuthFailure` 现在会先看文案（「已经签过」类）再查错误码。
+
+## 排查真机问题
+
+```bash
+# 崩溃栈（R8 混淆后的栈需要 mapping.txt 还原）
+adb logcat -d -b crash
+
+# 还原混淆栈（build/outputs/mapping/release/mapping.txt）
+# 例：c5.c → cn.crux92.tiebasign.core.net.interceptor.FailureResponseInterceptor
+```
+
+release 包的类名被 R8 混淆成 `c5.c` 这种形式。排查时先用 `mapping.txt` 查，
+再对应回源码，否则堆栈完全不可读。
 
 ## 免责
 
