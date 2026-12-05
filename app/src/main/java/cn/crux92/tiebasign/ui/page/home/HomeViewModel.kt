@@ -44,6 +44,14 @@ data class ForumRow(
     val errorMsg: String? = null,
 )
 
+/** 关注吧快照的展示模型，带上服务端的已签标记 */
+private data class ForumSnapshotItem(
+    val forumId: String,
+    val forumName: String,
+    val level: Int,
+    val serverSigned: Boolean,
+)
+
 /** 关注吧列表的整体状态（含空态与同步中） */
 data class ForumListState(
     val forums: List<ForumRow> = emptyList(),
@@ -109,59 +117,84 @@ class HomeViewModel @Inject constructor(
                     flowOf(ForumListState())
                 } else {
                     repository.observeForums(uid).map { snapshot ->
-                        val triples = snapshot.map {
-                            Triple(it.forumId, it.forumName, it.level)
+                        // 把服务端 is_sign 标记一并带出来：本轮没有签到记录的
+                        // 吧（批量签跳过的、或今天早先已签的）要靠它判断状态。
+                        val items = snapshot.map {
+                            ForumSnapshotItem(
+                                forumId = it.forumId,
+                                forumName = it.forumName,
+                                level = it.level,
+                                serverSigned = it.serverSigned,
+                            )
                         }
-                        buildForumRows(triples, records)
+                        buildForumRows(items, records)
                     }
                 }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ForumListState())
 
     private fun buildForumRows(
-        snapshot: List<Triple<String, String, Int>>,
+        snapshot: List<ForumSnapshotItem>,
         records: List<SignRecordEntity>,
     ): ForumListState {
         val byId = records.associateBy { it.forumId }
-        val rows = mutableListOf<ForumRow>()
+        // 用 LinkedHashMap 去重：LazyColumn 的 key 必须唯一，重复会抛
+        // IllegalArgumentException 直接崩溃。数据层已尽力去重，这里是最后防线。
+        val rows = LinkedHashMap<String, ForumRow>()
 
-        // 先按快照顺序（已按吧名排序）输出
-        snapshot.forEach { (id, name, level) ->
-            val rec = byId[id]
-            rows += ForumRow(
-                forumId = id,
-                forumName = name,
-                level = level,
-                status = rec?.status ?: SignStatus.PENDING,
-                statusText = statusTextOf(rec),
-                errorCode = rec?.errorCode,
-                errorMsg = rec?.errorMsg,
+        // 快照已按等级降序排好（SQL 里 ORDER BY level DESC, forumName ASC）
+        snapshot.forEach { item ->
+            val rec = byId[item.forumId]
+            rows.putIfAbsent(
+                item.forumId,
+                ForumRow(
+                    forumId = item.forumId,
+                    forumName = item.forumName,
+                    level = item.level,
+                    status = resolveStatus(rec, item.serverSigned),
+                    statusText = resolveStatusText(rec, item.serverSigned),
+                    errorCode = rec?.errorCode,
+                    errorMsg = rec?.errorMsg,
+                )
             )
         }
 
         // 快照缺失但今天有记录的（例如刚取关，或老版本升级后还没同步快照）
-        val snapshotIds = snapshot.map { it.first }.toSet()
+        val snapshotIds = snapshot.map { it.forumId }.toSet()
         records.filterNot { it.forumId in snapshotIds }.forEach { rec ->
-            rows += ForumRow(
-                forumId = rec.forumId,
-                forumName = rec.forumName,
-                level = 0,
-                status = rec.status,
-                statusText = statusTextOf(rec),
-                errorCode = rec.errorCode,
-                errorMsg = rec.errorMsg,
+            rows.putIfAbsent(
+                rec.forumId,
+                ForumRow(
+                    forumId = rec.forumId,
+                    forumName = rec.forumName,
+                    level = 0,
+                    status = rec.status,
+                    statusText = resolveStatusText(rec, serverSigned = false),
+                    errorCode = rec.errorCode,
+                    errorMsg = rec.errorMsg,
+                )
             )
         }
 
-        return ForumListState(forums = rows)
+        return ForumListState(forums = rows.values.toList())
     }
 
-    private fun statusTextOf(rec: SignRecordEntity?): String = when (rec?.status) {
-        SignStatus.SUCCESS -> rec.bonusPoint?.let { "已签到 · 经验 +$it" } ?: "已签到"
-        SignStatus.ALREADY_SIGNED -> "今日已签"
-        SignStatus.FAILED -> rec.errorMsg?.let { "失败：$it" } ?: "签到失败"
-        else -> "未签到"
-    }
+    /**
+     * 状态优先级：本轮结果 > 服务端 `is_sign` 标记 > 未签到。
+     *
+     * 本轮结果最可信：签到刚结束时快照还是签到前的旧数据，
+     * 只看服务端标记会把刚签成功的吧显示成「未签到」。
+     */
+    private fun resolveStatus(rec: SignRecordEntity?, serverSigned: Boolean): Int =
+        rec?.status ?: if (serverSigned) SignStatus.ALREADY_SIGNED else SignStatus.PENDING
+
+    private fun resolveStatusText(rec: SignRecordEntity?, serverSigned: Boolean): String =
+        when (rec?.status) {
+            SignStatus.SUCCESS -> rec.bonusPoint?.let { "已签到 · 经验 +$it" } ?: "已签到"
+            SignStatus.ALREADY_SIGNED -> "今日已签"
+            SignStatus.FAILED -> rec.errorMsg?.let { "失败：$it" } ?: "签到失败"
+            else -> if (serverSigned) "今日已签" else "未签到"
+        }
 
     // ---------------- 运行状态 ----------------
 

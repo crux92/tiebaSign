@@ -155,23 +155,28 @@ class SignRepository(
 
         val uid = login.user?.id?.takeIf { it.isNotBlank() } ?: account.uid
 
-        // 翻页拉全量关注吧
-        val forums = mutableListOf<ForumTarget>()
-        var page = 0
+        // 翻页拉全量关注吧。page_no 从 1 开始（与 TiebaLite 一致），
+        // 并按 forumId 去重 —— 分页边界可能返回重复项。
+        val deduped = LinkedHashMap<String, ForumTarget>()
+        var page = 1
         var hasMore = true
-        while (hasMore && page < MAX_FORUM_PAGES) {
+        while (hasMore && page <= MAX_FORUM_PAGES) {
             val resp = api.forumGuide(pageNo = page, tbs = tbs, sToken = account.sToken)
             resp.likeForum.forEach { f ->
-                forums += ForumTarget(
-                    forumId = f.forumId.toString(),
-                    forumName = f.forumName,
-                    level = f.levelId,
-                    alreadySigned = f.isSign == 1,
-                )
+                val id = f.forumId.toString()
+                if (!deduped.containsKey(id)) {
+                    deduped[id] = ForumTarget(
+                        forumId = id,
+                        forumName = f.forumName,
+                        level = f.levelId,
+                        alreadySigned = f.isSign == 1,
+                    )
+                }
             }
             hasMore = resp.likeForumHasMore && resp.likeForum.isNotEmpty()
             page++
         }
+        val forums = deduped.values.toList()
 
         saveForumSnapshot(uid, forums)
 
@@ -194,24 +199,33 @@ class SignRepository(
     /**
      * 用签到过程中拉到的列表整体替换关注吧快照。
      *
-     * 必须先删后插：`(uid, forumId)` 有唯一索引，直接插会冲突。
+     * 三步都可能抛异常，逐个包住：签到本身已经成功，不能因为快照写库失败
+     * 就让整个流程崩掉（曾经就是这里导致「某个吧失败后 App 直接退出」）。
      */
     suspend fun saveForumSnapshot(uid: String, forums: List<ForumTarget>) {
         if (uid.isBlank() || forums.isEmpty()) return
+
+        // 防御性去重：调用方理论上已去重，但这里是最后一道防线，
+        // 重复的 forumId 会撞唯一索引 (uid, forumId)。
+        val unique = LinkedHashMap<String, ForumTarget>()
+        forums.forEach { unique.putIfAbsent(it.forumId, it) }
+
         val now = System.currentTimeMillis()
-        forumDao.deleteByUid(uid)
-        forumDao.insertAll(
-            forums.map {
-                ForumEntity(
-                    uid = uid,
-                    forumId = it.forumId,
-                    forumName = it.forumName,
-                    level = it.level,
-                    serverSigned = it.alreadySigned,
-                    syncedAt = now,
-                )
-            }
-        )
+        runCatching { forumDao.deleteByUid(uid) }
+        runCatching {
+            forumDao.insertAll(
+                unique.values.map {
+                    ForumEntity(
+                        uid = uid,
+                        forumId = it.forumId,
+                        forumName = it.forumName,
+                        level = it.level,
+                        serverSigned = it.alreadySigned,
+                        syncedAt = now,
+                    )
+                }
+            )
+        }
     }
 
     // ---------------- SignPorts ----------------

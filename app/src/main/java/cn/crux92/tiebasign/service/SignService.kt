@@ -22,6 +22,7 @@ import cn.crux92.tiebasign.data.SignRepository
 import cn.crux92.tiebasign.data.db.SignRecordEntity
 import cn.crux92.tiebasign.data.db.SignStatus
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -87,17 +88,24 @@ class SignService : Service() {
                 repository.reloadSettings()
 
                 val summary = engine.run(account, ProgressBridge())
+
+                // 落库与后续动作全部隔离：签到本身已经完成，
+                // 任何一步失败都不该让服务崩溃或吞掉结果通知。
                 runCatching { repository.persist(summary) }
-                // 签到顺带刷新了关注吧列表，落库供首页展示
                 runCatching { repository.saveForumSnapshot(summary.uid, summary.forums) }
-                postResult(summary)
+                runCatching { postResult(summary) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
-                postResult(
-                    SignSummary(aborted = true, message = e.message ?: "签到异常终止")
-                )
+                // 兜底：连结果通知都失败时也不能让进程死掉
+                runCatching {
+                    postResult(
+                        SignSummary(aborted = true, message = e.message ?: "签到异常终止")
+                    )
+                }
             } finally {
                 SignRunState.markStopped()
-                stopForegroundCompat()
+                runCatching { stopForegroundCompat() }
                 stopSelf()
             }
         }

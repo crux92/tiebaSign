@@ -4,6 +4,7 @@ import cn.crux92.tiebasign.core.device.DeviceProfile
 import cn.crux92.tiebasign.core.net.ClientVersion
 import cn.crux92.tiebasign.core.net.NetModule
 import cn.crux92.tiebasign.core.net.exception.NotLoggedInException
+import cn.crux92.tiebasign.core.net.exception.TiebaApiException
 import cn.crux92.tiebasign.core.net.exception.TiebaException
 import cn.crux92.tiebasign.core.net.getUserAgent
 import cn.crux92.tiebasign.data.db.AccountEntity
@@ -124,6 +125,10 @@ class SignEngine(private val ports: SignPorts) {
         val startedAt = System.currentTimeMillis()
 
         // ---- 4. msign 批量签 ----
+        // 记录批量签走了多少个，用于把进度分母还原成「本轮真正要处理的全部吧」，
+        // 而不是「扣除批量后的剩余数」—— 后者会让用户看到「正在签到 1/3」，
+        // 但实际关注了 53 个吧，容易误解成跳过了一大半。
+        var msignHandled = 0
         if (cfg.useOfficialMSign && remaining.isNotEmpty()) {
             val threshold = runCatching { fetchMSignThreshold(fresh) }.getOrNull()
             if (threshold != null) {
@@ -138,17 +143,20 @@ class SignEngine(private val ports: SignPorts) {
                             records += buildRecord(fresh, dayKey, forum, SignStatus.SUCCESS)
                         }
                         remaining = remaining.filterNot { it.forumId in okIds }
+                        msignHandled = eligible.count { it.forumId in okIds }
                     }
                 }
             }
         }
 
         // ---- 5. 逐个签剩下的：失败跳过，绝不中断 ----
-        val total = remaining.size
+        // 分母 = 批量签已完成的 + 剩余待签的，即本轮实际处理的全部吧
+        val total = msignHandled + remaining.size
         var runtimeAlready = 0
         remaining.forEachIndexed { index, forum ->
             currentCoroutineContext().ensureActive()
-            progress.onForumStart(index, total, forum.forumName)
+            // 进度从批量签之后接着数，避免又从 1 开始
+            progress.onForumStart(msignHandled + index, total, forum.forumName)
 
             val record = try {
                 signOne(fresh, forum, dayKey)
@@ -164,7 +172,7 @@ class SignEngine(private val ports: SignPorts) {
                 else -> failed++
             }
             records += record
-            progress.onForumDone(index, total, record)
+            progress.onForumDone(msignHandled + index, total, record)
 
             if (index != remaining.lastIndex) delay(signDelay(cfg))
         }
@@ -244,26 +252,49 @@ class SignEngine(private val ports: SignPorts) {
         )
     }
 
+    /**
+     * 拉取全部关注的吧。
+     *
+     * `page_no` 从 **1** 开始，与 TiebaLite 的 `allForumGuideFlow` 一致。
+     * 之前从 0 开始会导致第一页重复请求、后续页码整体偏移，
+     * 拿到的列表可能漏吧或重复，进而让签到总数对不上。
+     *
+     * 用 `LinkedHashMap` 按 forumId 去重：分页边界偶尔会返回重复项，
+     * 去重后的数量才是真实总数。
+     */
     private suspend fun fetchAllForums(tbs: String, sToken: String): List<ForumTarget> {
         val api = NetModule.service
-        val result = mutableListOf<ForumTarget>()
-        var page = 0
+        val deduped = LinkedHashMap<String, ForumTarget>()
+        var page = 1
         var hasMore = true
 
-        while (hasMore && page < MAX_PAGES) {
+        while (hasMore && page <= MAX_PAGES) {
             val resp = api.forumGuide(pageNo = page, tbs = tbs, sToken = sToken)
-            resp.likeForum.forEach { f ->
-                result += ForumTarget(
-                    forumId = f.forumId.toString(),
-                    forumName = f.forumName,
-                    level = f.levelId,
-                    alreadySigned = f.isSign == 1,
+
+            // 拦截器不再抛异常，这里显式检查业务错误码
+            if (resp.errorCode != 0) {
+                throw TiebaApiException(
+                    resp.errorCode,
+                    resp.errorMsg.takeIf { it.isNotBlank() } ?: "获取关注列表失败（${resp.errorCode}）",
                 )
+            }
+
+            resp.likeForum.forEach { f ->
+                val id = f.forumId.toString()
+                // 同一 forumId 只保留首次出现的那条
+                if (!deduped.containsKey(id)) {
+                    deduped[id] = ForumTarget(
+                        forumId = id,
+                        forumName = f.forumName,
+                        level = f.levelId,
+                        alreadySigned = f.isSign == 1,
+                    )
+                }
             }
             hasMore = resp.likeForumHasMore && resp.likeForum.isNotEmpty()
             page++
         }
-        return result
+        return deduped.values.toList()
     }
 
     private data class MSignThreshold(val minLevel: Int, val maxCount: Int)
@@ -275,6 +306,10 @@ class SignEngine(private val ports: SignPorts) {
             userId = account.uid,
             userAgent = ua(),
         )
+        // error_code 是字符串类型，非 "0" 视为失败；拿不到阈值就不走批量签，
+        // 由后续逐个签兜底，属于降级而非错误。
+        if (bean.errorCode != "0") return null
+
         val minLevel = bean.level.toIntOrNull() ?: return null
         val maxCount = bean.msignStepNum.toIntOrNull() ?: return null
         if (maxCount <= 0) return null
@@ -308,6 +343,16 @@ class SignEngine(private val ports: SignPorts) {
             clientUserToken = account.uid,
             userAgent = ua(),
         )
+
+        // 业务错误在响应体里，拦截器不再抛异常（那样会在 OkHttp 线程崩溃），
+        // 所以必须在这里判断。抛出的异常位于本协程，会被上层的 try/catch 接住。
+        val errCode = bean.errorCode?.toIntOrNull()
+        if (errCode != null && errCode != 0) {
+            throw TiebaApiException(
+                errCode,
+                bean.errorMsg?.takeIf { it.isNotBlank() } ?: "签到失败（$errCode）",
+            )
+        }
 
         return buildRecord(
             account, dayKey, forum, SignStatus.SUCCESS,
@@ -365,8 +410,11 @@ class SignEngine(private val ports: SignPorts) {
         message?.takeIf { it.isNotBlank() } ?: this::class.java.simpleName
 
     private fun Throwable.isAlreadySigned(): Boolean {
-        val code = (this as? TiebaException)?.code ?: return false
-        return code in ALREADY_SIGNED_CODES
+        val code = (this as? TiebaException)?.code
+        // 错误码命中，或服务端用文案表达「已签」
+        if (code != null && code in ALREADY_SIGNED_CODES) return true
+        val msg = message.orEmpty()
+        return ALREADY_SIGNED_HINTS.any { msg.contains(it) }
     }
 
     companion object {
@@ -374,5 +422,18 @@ class SignEngine(private val ports: SignPorts) {
 
         /** 1101 / 340006 在不同版本出现过「今天已签」语义 */
         private val ALREADY_SIGNED_CODES = setOf(1101, 340006)
+
+        /**
+         * 服务端只用文案表达「已签」的情况。
+         *
+         * 百度在已签到时返回 `error_code=1101` 且 `error_msg="亲，你之前已经签过了"`，
+         * 但部分接口变体会返回其他码值却沿用同一句文案，因此文案也要兜住。
+         */
+        private val ALREADY_SIGNED_HINTS = listOf(
+            "已经签过",
+            "已经签到",
+            "已签到",
+            "重复签到",
+        )
     }
 }
