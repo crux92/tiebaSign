@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    launcher 背景：竖直渐变。
+
+    原来是纯色 #FF3D6FE0，配上带内框的前景会显得很平、像两层按钮。
+    改成同色系渐变（深一点的靛蓝到亮一点的天蓝）后，
+    单层白色对勾在渐变上更有立体感，也不需要再叠内框。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="270"
+        android:endColor="#FF4F8BF5"
+        android:startColor="#FF2E5BC7"
+        android:type="linear" />
+</shape>

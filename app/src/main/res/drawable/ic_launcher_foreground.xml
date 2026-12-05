@@ -3,13 +3,20 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- 外框 -->
+    <!--
+        只保留一个对勾，不再画内层圆角矩形。
+
+        原设计在前景层叠了一个 fillAlpha=0.16 的白色圆角框，铺在蓝色背景上
+        会形成浅蓝色的第二层，看起来像「按钮里套了个按钮」。
+        去掉内框后前景只剩白色对勾，与背景形成单层对比。
+
+        用 stroke 而非 fill：描边 + 圆头端点比实心多边形更轻盈，
+        小尺寸下边缘也更干净。
+    -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M34,28h40a6,6 0,0 1,6 6v40a6,6 0,0 1,-6 6h-40a6,6 0,0 1,-6 -6v-40a6,6 0,0 1,6 -6z"
-        android:fillAlpha="0.16" />
-    <!-- 对勾 -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M43,54l7,7l16,-16l4,4l-20,20l-11,-11z" />
+        android:pathData="M37,55 L48.5,66.5 L72,41"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
 </vector>

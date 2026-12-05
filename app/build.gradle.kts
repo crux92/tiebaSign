@@ -49,8 +49,8 @@ android {
         minSdk = 24
         // targetSdk 不能高于 compileSdk
         targetSdk = minOf(36, sdkCompileAnInt)
-        versionCode = 4
-        versionName = "1.2.1"
+        versionCode = 9
+        versionName = "1.4.2"
 
         // specialUse 是 API 34 引入的 FGS 枚举值，compileSdk 33 下 aapt2 会拒绝它。
         manifestPlaceholders["fgsType"] =
@@ -139,6 +139,9 @@ dependencies {
 
     implementation(libs.coroutines.core)
     implementation(libs.coroutines.android)
+
+    // 吧头像加载（仅详情页与列表用，不引入动图/视频解码）
+    implementation(libs.coil.compose)
 
     testImplementation(libs.junit)
 }

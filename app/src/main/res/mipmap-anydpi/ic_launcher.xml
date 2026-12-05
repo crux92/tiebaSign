@@ -3,14 +3,18 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!--
+        Android 8.0 以下没有 adaptive-icon，需要把背景和对勾画在同一个
+        vector 里。这里不再画内层圆角框（会产生「两层按钮」的观感）。
+        背景用两段实色近似渐变，低版本 vector 不支持 gradient。
+    -->
     <path
         android:fillColor="#3D6FE0"
         android:pathData="M0,0h108v108h-108z" />
     <path
-        android:fillColor="#FFFFFF"
-        android:fillAlpha="0.16"
-        android:pathData="M34,28h40a6,6 0,0 1,6 6v40a6,6 0,0 1,-6 6h-40a6,6 0,0 1,-6 -6v-40a6,6 0,0 1,6 -6z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M43,54l7,7l16,-16l4,4l-20,20l-11,-11z" />
+        android:pathData="M37,55 L48.5,66.5 L72,41"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
 </vector>
