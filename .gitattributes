@@ -1,0 +1,31 @@
+# Normalize line endings on checkout/commit
+* text=auto eol=lf
+
+# Windows scripts must keep CRLF or cmd.exe misparses them
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Shell scripts must stay LF or the kernel rejects the shebang
+*.sh text eol=lf
+gradlew text eol=lf
+
+# Binary — never touch these
+*.apk binary
+*.aab binary
+*.jar binary
+*.keystore binary
+*.jks binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ttf binary
+*.zip binary
+
+# Gradle wrapper jar is binary but must stay in the repo
+gradle/wrapper/gradle-wrapper.jar binary
+
+# Language statistics
+*.md linguist-documentation
+app/schemas/*.json linguist-generated

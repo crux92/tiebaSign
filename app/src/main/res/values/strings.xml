@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">贴吧签到</string>
+    <string name="tile_label">贴吧签到</string>
+</resources>

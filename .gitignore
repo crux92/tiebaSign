@@ -1,0 +1,49 @@
+# ---- Build artifacts ----
+build/
+app/build/
+buildtest/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# ---- Gradle ----
+.gradle/
+.gradle-home/
+gradle-app.setting
+!gradle/wrapper/gradle-wrapper.jar
+
+# ---- Kotlin ----
+.kotlin/
+
+# ---- Local toolchain assembled by scripts/build-debug.ps1 ----
+.sdk/
+.tools/
+.android-home/
+
+# ---- Machine-specific (never commit) ----
+local.properties
+
+# ---- Signing material ----
+.keystore/
+*.jks
+*.keystore
+keystore.properties
+
+# ---- IDE / OS ----
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+captures/
+.navigation/
+
+# ---- Release output ----
+dist/
+
+# ---- Logs ----
+*.log
+
+# NOTE: app/schemas/ is intentionally tracked — Room needs the exported schema
+# to validate migrations at build time.

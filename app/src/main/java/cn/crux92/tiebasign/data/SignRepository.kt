@@ -1,0 +1,238 @@
+package cn.crux92.tiebasign.data
+
+import cn.crux92.tiebasign.core.device.DeviceProfile
+import cn.crux92.tiebasign.core.net.ClientVersion
+import cn.crux92.tiebasign.core.net.NetModule
+import cn.crux92.tiebasign.core.net.getUserAgent
+import cn.crux92.tiebasign.core.sign.DayKey
+import cn.crux92.tiebasign.core.sign.ForumTarget
+import cn.crux92.tiebasign.core.sign.SignPorts
+import cn.crux92.tiebasign.core.sign.SignSettings
+import cn.crux92.tiebasign.core.sign.SignSummary
+import cn.crux92.tiebasign.data.db.AccountDao
+import cn.crux92.tiebasign.data.db.AccountEntity
+import cn.crux92.tiebasign.data.db.ForumDao
+import cn.crux92.tiebasign.data.db.ForumEntity
+import cn.crux92.tiebasign.data.db.SignDao
+import cn.crux92.tiebasign.data.db.SignRecordEntity
+import cn.crux92.tiebasign.data.db.SignRunEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.withContext
+
+/**
+ * 账号 + 签到记录的统一入口，同时作为 [SignPorts] 实现。
+ *
+ * 引擎只依赖接口，所以换存储或写单测时不需要动核心逻辑。
+ */
+class SignRepository(
+    private val accountDao: AccountDao,
+    private val signDao: SignDao,
+    private val forumDao: ForumDao,
+    private val prefs: Prefs,
+) : SignPorts {
+
+    // ---------------- 账号 ----------------
+
+    fun observeAccounts(): Flow<List<AccountEntity>> = accountDao.observeAll()
+
+    suspend fun currentAccount(): AccountEntity? {
+        val id = prefs.currentAccountIdOnce()
+        if (id != 0L) accountDao.getById(id)?.let { return it }
+        return accountDao.getAll().firstOrNull()
+    }
+
+    suspend fun accountById(id: Long): AccountEntity? = accountDao.getById(id)
+
+    suspend fun setCurrentAccount(id: Long) = prefs.setCurrentAccountId(id)
+
+    /**
+     * 按 uid upsert。
+     *
+     * 存库时把 `tbs` 清空 —— 它 24 小时就失效，存着只会让下次误用陈旧值，
+     * 每次签到前都会重新拉。
+     */
+    suspend fun saveAccount(account: AccountEntity): Long {
+        val existing = accountDao.getByUid(account.uid)
+        val id = if (existing != null) {
+            accountDao.upsert(account.copy(id = existing.id, tbs = ""))
+            existing.id
+        } else {
+            accountDao.upsert(account.copy(tbs = ""))
+        }
+        prefs.setCurrentAccountId(id)
+        return id
+    }
+
+    suspend fun deleteAccount(id: Long) {
+        accountDao.deleteById(id)
+        if (prefs.currentAccountIdOnce() == id) {
+            val next = accountDao.getAll().firstOrNull()
+            prefs.setCurrentAccountId(next?.id ?: 0L)
+        }
+    }
+
+    // ---------------- 签到记录 ----------------
+
+    fun observeLatestRunToday(uid: String): Flow<SignRunEntity?> =
+        signDao.observeLatestRunOfDay(uid, DayKey.today())
+
+    fun observeRecords(runId: Long): Flow<List<SignRecordEntity>> =
+        signDao.observeRecords(runId)
+
+    /**
+     * 把一次签到整体落库：先插批次拿 id，再把明细 `runId` 补齐后批量写。
+     */
+    suspend fun persist(summary: SignSummary): Long {
+        val dayKey = summary.dayKey.ifBlank { DayKey.today() }
+        val runId = signDao.insertRun(
+            SignRunEntity(
+                uid = summary.uid,
+                userName = summary.userName,
+                dayKey = dayKey,
+                total = summary.total,
+                success = summary.success,
+                failed = summary.failed,
+                alreadySigned = summary.alreadySigned,
+                aborted = summary.aborted,
+                needRelogin = summary.needRelogin,
+                message = summary.message,
+                startedAt = summary.startedAt,
+                finishedAt = System.currentTimeMillis(),
+            )
+        )
+        if (summary.records.isNotEmpty()) {
+            signDao.insertRecords(summary.records.map { it.copy(runId = runId) })
+        }
+        prefs.setLastRunDay(dayKey)
+        return runId
+    }
+
+    /** 只保留最近 [keepDays] 天记录 */
+    suspend fun purgeOld(keepDays: Int = 30) {
+        val cutoff = DayKey.cutoffKey(keepDays)
+        signDao.purgeRecordsOlderThan(cutoff)
+        signDao.purgeRunsOlderThan(cutoff)
+    }
+
+    // ---------------- 关注吧列表 ----------------
+
+    fun observeForums(uid: String): Flow<List<ForumEntity>> =
+        if (uid.isBlank()) flowOf(emptyList()) else forumDao.observeByUid(uid)
+
+    /** 快照是否还新鲜（[maxAgeMillis] 内） */
+    suspend fun forumsAreStale(uid: String, maxAgeMillis: Long = FORUM_SNAPSHOT_TTL): Boolean {
+        if (uid.isBlank()) return true
+        val last = forumDao.lastSyncedAt(uid) ?: return true
+        return System.currentTimeMillis() - last > maxAgeMillis
+    }
+
+    /**
+     * 只刷新关注吧列表，不签到。
+     *
+     * 刻意不经过 [cn.crux92.tiebasign.core.sign.SignEngine]：引擎要通过本类做端口注入，
+     * 反向引用会形成循环依赖。这里直接打两个接口，逻辑与引擎里那份一致。
+     *
+     * @return 刷新到的吧数量；列表为空也算成功（用户可能没关注任何吧）
+     */
+    suspend fun syncForums(account: AccountEntity): Int = withContext(Dispatchers.IO) {
+        val api = NetModule.service
+        val ua = getUserAgent(
+            DeviceProfile.userAgent,
+            "bdtb for Android ${ClientVersion.TIEBA_V11.version}",
+        )
+
+        // 刷新 tbs
+        val login = api.login(
+            bdussToken = "${account.bduss}|null",
+            sToken = account.sToken,
+            userId = account.uid.takeIf { it.isNotBlank() },
+            userAgent = ua,
+        )
+        val tbs = login.anti?.tbs.orEmpty()
+        if (tbs.isBlank()) throw IllegalStateException("登录态已失效，请重新登录")
+
+        val uid = login.user?.id?.takeIf { it.isNotBlank() } ?: account.uid
+
+        // 翻页拉全量关注吧
+        val forums = mutableListOf<ForumTarget>()
+        var page = 0
+        var hasMore = true
+        while (hasMore && page < MAX_FORUM_PAGES) {
+            val resp = api.forumGuide(pageNo = page, tbs = tbs, sToken = account.sToken)
+            resp.likeForum.forEach { f ->
+                forums += ForumTarget(
+                    forumId = f.forumId.toString(),
+                    forumName = f.forumName,
+                    level = f.levelId,
+                    alreadySigned = f.isSign == 1,
+                )
+            }
+            hasMore = resp.likeForumHasMore && resp.likeForum.isNotEmpty()
+            page++
+        }
+
+        saveForumSnapshot(uid, forums)
+
+        // 把刷新后的登录态写回（tbs 不入库，其余字段刷新）
+        runCatching {
+            accountDao.upsert(
+                account.copy(
+                    tbs = "",
+                    uid = uid,
+                    name = login.user?.name?.takeIf { it.isNotBlank() } ?: account.name,
+                    portrait = login.user?.portrait?.takeIf { it.isNotBlank() } ?: account.portrait,
+                    lastRefreshAt = System.currentTimeMillis(),
+                )
+            )
+        }
+
+        forums.size
+    }
+
+    /**
+     * 用签到过程中拉到的列表整体替换关注吧快照。
+     *
+     * 必须先删后插：`(uid, forumId)` 有唯一索引，直接插会冲突。
+     */
+    suspend fun saveForumSnapshot(uid: String, forums: List<ForumTarget>) {
+        if (uid.isBlank() || forums.isEmpty()) return
+        val now = System.currentTimeMillis()
+        forumDao.deleteByUid(uid)
+        forumDao.insertAll(
+            forums.map {
+                ForumEntity(
+                    uid = uid,
+                    forumId = it.forumId,
+                    forumName = it.forumName,
+                    level = it.level,
+                    serverSigned = it.alreadySigned,
+                    syncedAt = now,
+                )
+            }
+        )
+    }
+
+    // ---------------- SignPorts ----------------
+
+    override suspend fun signedForumIdsToday(uid: String, dayKey: String): Set<String> =
+        signDao.getSignedForumIdsToday(uid, dayKey).toSet()
+
+    override fun settings(): SignSettings = cachedSettings
+
+    /** 每次签到开始前由调用方刷新一次，避免 settings() 变 suspend */
+    @Volatile
+    private var cachedSettings: SignSettings = SignSettings()
+
+    suspend fun reloadSettings(): SignSettings =
+        prefs.settings().also { cachedSettings = it }
+
+    companion object {
+        /** 关注吧快照的保鲜期：超过就认为该重新拉一次 */
+        const val FORUM_SNAPSHOT_TTL = 12L * 60 * 60 * 1000
+
+        /** 关注吧翻页上限，防止异常响应导致死循环 */
+        private const val MAX_FORUM_PAGES = 40
+    }
+}

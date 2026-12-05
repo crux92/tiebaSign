@@ -1,0 +1,8 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 10+ 强制深色会污染 Compose 自绘的背景，显式关闭 -->
+    <style name="Theme.Sign" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/splash_background</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

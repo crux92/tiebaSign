@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+        基础主题。Compose 用自己的 SignTheme 上色，这里只需要一个不带 ActionBar 的空壳，
+        并显式关掉系统强制深色反色，避免 Compose 与系统主题互相打架。
+    -->
+    <style name="Theme.Sign" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/splash_background</item>
+    </style>
+
+    <!--
+        启动屏主题。
+        parent 必须是 Theme.SplashScreen（来自 androidx.core:core-splashscreen），
+        windowSplashScreen* 三个属性也由该库以 attr 形式提供 —— 用 aapt2 独立链接资源时
+        会报 "style/Theme.SplashScreen not found"，那是缺少该 AAR 依赖导致的，Gradle 构建正常。
+    -->
+    <style name="Theme.Sign.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/splash_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="postSplashScreenTheme">@style/Theme.Sign</item>
+    </style>
+
+</resources>
