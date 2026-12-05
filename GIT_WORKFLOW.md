@@ -66,8 +66,8 @@ gh repo create tiebaSign --private --source=. --remote=origin
 ## 3. 关联并推送
 
 ```bash
-# 关联远程（替换 YOUR_NAME）
-git remote add origin https://github.com/YOUR_NAME/tiebaSign.git
+# 关联远程（替换 crux92）
+git remote add origin https://github.com/crux92/tiebaSign.git
 
 # 推送主分支并建立追踪
 git push -u origin main
@@ -76,7 +76,7 @@ git push -u origin main
 用 SSH 的话：
 
 ```bash
-git remote add origin git@github.com:YOUR_NAME/tiebaSign.git
+git remote add origin git@github.com:crux92/tiebaSign.git
 git push -u origin main
 ```
 
@@ -175,7 +175,7 @@ git diff --cached | grep -iE 'password|secret|token'  # 无凭据
 **Q: 想在另一台机器上继续开发**
 
 ```bash
-git clone https://github.com/YOUR_NAME/tiebaSign.git
+git clone https://github.com/crux92/tiebaSign.git
 cd tiebaSign
 echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 export JAVA_HOME=/path/to/jdk-17
