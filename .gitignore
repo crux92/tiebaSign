@@ -40,7 +40,11 @@ captures/
 .navigation/
 
 # ---- Release output ----
-dist/
+# APK 体积以 MB 计且可随时重新构建，不入库。
+# 但 dist/ 下的 Markdown（release notes、安装说明）要跟着版本走，
+# 所以不能整目录忽略，否则每次发版都得单独找地方存这些文字。
+dist/*
+!dist/*.md
 
 # ---- Logs ----
 *.log
