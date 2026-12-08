@@ -257,11 +257,19 @@ git add -A
 git commit -m "release: 1.4.2"
 
 # 6. 打标签并推送
-git tag -a v1.4.2 -m "1.4.2"
+git tag -a v1.4.2 -m "1.4.2: 一句话说清这版做了什么"
 git push origin main --follow-tags
 ```
 
 `--follow-tags` 只推 annotated tag，`git tag -a` 创建的就是这种。轻量标签要单独推。
+
+**tag 正文只写一行。** 格式 `<版本号>: <一句话>`，例如
+`1.4.2: 吧详情页与单吧签到，修正每日状态误判`。
+
+tag 正文和 Release 正文是两个东西：tag 是 `git log --decorate`、`git show`、各种 GUI 里
+紧挨着提交显示的那行标题，写长了每次都要挤掉提交信息；Release 正文才是给用户看的完整说明，
+放在 `dist/RELEASE_NOTES-x.y.z.md` 里。早期把 CHANGELOG 整段复制进 tag 正文，
+结果一屏里全是重复文字，这也是把 tag 收成一行、Release 保持完整的原因。
 
 发布到 GitHub Releases：
 
