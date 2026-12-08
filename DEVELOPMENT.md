@@ -279,6 +279,27 @@ gh release create v1.4.2 app/build/outputs/apk/release/app-release.apk \
   --notes-file dist/RELEASE_NOTES-1.4.2.md
 ```
 
+**Release 正文控制在一屏内。** 结构固定为：一句总述 → 要点列表 → 安装 → 已知限制 /
+未验证 → SHA256 → 指向 CHANGELOG 的链接。
+
+不要做这三件事：
+
+- **不复述 CHANGELOG。** 每条一两句说清「改了什么、用户能感觉到什么」，根因分析、
+  代码路径、ASCII 流程图都归 CHANGELOG 和 DEVELOPMENT.md。1.4.2 和 1.2.1 的初版正文
+  分别有 3.4 KB 和 3.8 KB，已经是 CHANGELOG 的完整拷贝
+- **不写一堆 `### 修复：xxx` 子标题。** 六七个小节撑出的目录比内容还长，改用粗体行首
+- **不省略 SHA256 和安装命令。** 这是用户下载后真正要用的两样东西
+
+更新已发布 Release 的正文（APK 和 tag 都不动）：
+
+```bash
+gh api -X PATCH repos/crux92/tiebaSign/releases/<release_id> --input patch.json
+# patch.json 内容是 {"body": "..."}，用 -F body=@file 会被换行坑，直接传 JSON 更稳
+```
+
+`release_id` 用 `gh api repos/crux92/tiebaSign/releases` 查，不是 tag 名。
+正文里带反引号和中文，写 JSON 时务必用 UTF-8 无 BOM 落盘，否则 GitHub 上显示乱码。
+
 ## 不要提交的东西
 
 `.gitignore` 已覆盖大部分，人工确认这几点：
