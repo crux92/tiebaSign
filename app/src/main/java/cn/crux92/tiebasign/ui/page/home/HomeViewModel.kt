@@ -42,6 +42,13 @@ data class ForumRow(
     val statusText: String,
     val errorCode: Int? = null,
     val errorMsg: String? = null,
+    /**
+     * 连续签到天数，来自服务端缓存。
+     *
+     * [ForumEntity.UNKNOWN_DAYS](-1) 表示还没拿到 —— 今天还没签到过、或者
+     * 签到时这个吧失败了。此时文案退回「今日已签到」，不猜数字。
+     */
+    val contSignDays: Int = -1,
 )
 
 /** 关注吧快照的展示模型，带上服务端的已签标记 */
@@ -50,6 +57,7 @@ private data class ForumSnapshotItem(
     val forumName: String,
     val level: Int,
     val serverSigned: Boolean,
+    val contSignDays: Int,
 )
 
 /** 关注吧列表的整体状态（含空态与同步中） */
@@ -125,6 +133,7 @@ class HomeViewModel @Inject constructor(
                                 forumName = it.forumName,
                                 level = it.level,
                                 serverSigned = it.serverSigned,
+                                contSignDays = it.contSignDays,
                             )
                         }
                         buildForumRows(items, records)
@@ -142,9 +151,11 @@ class HomeViewModel @Inject constructor(
         // IllegalArgumentException 直接崩溃。数据层已尽力去重，这里是最后防线。
         val rows = LinkedHashMap<String, ForumRow>()
 
-        // 快照已按等级降序排好（SQL 里 ORDER BY level DESC, forumName ASC）
+        // 快照已按服务端返回顺序排好（SQL 里 ORDER BY sortIndex ASC, id ASC）
         snapshot.forEach { item ->
             val rec = byId[item.forumId]
+            // 天数优先用本轮记录（刚签完，最新），否则用快照缓存
+            val days = rec?.contSignDays ?: item.contSignDays
             rows.putIfAbsent(
                 item.forumId,
                 ForumRow(
@@ -152,9 +163,10 @@ class HomeViewModel @Inject constructor(
                     forumName = item.forumName,
                     level = item.level,
                     status = resolveStatus(rec, item.serverSigned),
-                    statusText = resolveStatusText(rec, item.serverSigned),
+                    statusText = resolveStatusText(rec, item.serverSigned, days),
                     errorCode = rec?.errorCode,
                     errorMsg = rec?.errorMsg,
+                    contSignDays = days ?: -1,
                 )
             )
         }
@@ -169,9 +181,10 @@ class HomeViewModel @Inject constructor(
                     forumName = rec.forumName,
                     level = 0,
                     status = rec.status,
-                    statusText = resolveStatusText(rec, serverSigned = false),
+                    statusText = resolveStatusText(rec, serverSigned = false, rec.contSignDays),
                     errorCode = rec.errorCode,
                     errorMsg = rec.errorMsg,
+                    contSignDays = rec.contSignDays ?: -1,
                 )
             )
         }
@@ -203,19 +216,30 @@ class HomeViewModel @Inject constructor(
      * 不代表「今天此刻的状态」。而且等级进度条本身没有真实经验数据，
      * 显示经验值只会让人误以为进度是准确的。
      *
-     * 用户只想知道「签没签」，所以统一成「今日已签到」。
+     * 连续签到天数（`contSignDays`）是服务端返回的缓存值，只在「已签」时展示：
+     * 未拿到（-1）就退回「今日已签到」，不猜数字 —— 0 天是合法的漏签清零，
+     * 猜错了比不显示更糟。
      */
-    private fun resolveStatusText(rec: SignRecordEntity?, serverSigned: Boolean): String =
-        when {
+    private fun resolveStatusText(
+        rec: SignRecordEntity?,
+        serverSigned: Boolean,
+        contSignDays: Int?,
+    ): String {
+        val signed = serverSigned || rec?.status == SignStatus.SUCCESS ||
+            rec?.status == SignStatus.ALREADY_SIGNED
+        return when {
             // 失败要保留原因：用户需要区分「网络问题」和「吧被禁言」
             rec?.status == SignStatus.FAILED && !serverSigned ->
                 rec.errorMsg?.let { "失败：$it" } ?: "签到失败"
 
-            serverSigned || rec?.status == SignStatus.SUCCESS ||
-                rec?.status == SignStatus.ALREADY_SIGNED -> "今日已签到"
+            signed && contSignDays != null && contSignDays >= 0 ->
+                "已签到 · 连续 $contSignDays 天"
+
+            signed -> "今日已签到"
 
             else -> "未签到"
         }
+    }
 
     // ---------------- 运行状态 ----------------
 
@@ -301,6 +325,17 @@ class HomeViewModel @Inject constructor(
             _toast.value = "已开始签到，结果会通过通知告知"
         }
         // 失败时由广播回提示，这里不重复弹
+    }
+
+    /**
+     * 停止当前签到。
+     *
+     * 只置标记，引擎会在「下一个吧开始前」收尾退出，已签成功的部分正常落库。
+     * 会等一小会儿（最多一个随机延迟，约 8 秒）才真正停下。
+     */
+    fun stopSign() {
+        val stopped = SignService.stop()
+        _toast.value = if (stopped) "正在停止，已签的部分会保留…" else "当前没有进行中的签到"
     }
 
     /**

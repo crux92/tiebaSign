@@ -38,6 +38,8 @@ data class ForumDetailState(
     /** 见 [SignStatus] */
     val status: Int = SignStatus.PENDING,
     val errorMsg: String? = null,
+    /** 连续签到天数（服务端缓存值），-1 表示未知 */
+    val contSignDays: Int = -1,
     /** 页面是否还在加载 */
     val loading: Boolean = true,
     /** 是否正在执行签到 */
@@ -119,6 +121,8 @@ class ForumDetailViewModel @Inject constructor(
             threadNum = forum?.threadNum ?: 0,
             status = status,
             errorMsg = record?.errorMsg,
+            // 本轮记录优先（刚签完最新），否则用快照缓存
+            contSignDays = record?.contSignDays ?: forum?.contSignDays ?: -1,
             loading = false,
             signing = isSigning,
         )
@@ -157,7 +161,11 @@ class ForumDetailViewModel @Inject constructor(
             if (result is SingleSignResult.Success || result == SingleSignResult.AlreadySigned) {
                 runCatching {
                     repository.recordSingleSign(account, s.forumId, s.forumName, result)
-                    repository.markForumSigned(account.uid, s.forumId)
+                    repository.markForumSigned(
+                        account.uid,
+                        s.forumId,
+                        contSignDays = (result as? SingleSignResult.Success)?.contSignDays,
+                    )
                 }
             }
         }

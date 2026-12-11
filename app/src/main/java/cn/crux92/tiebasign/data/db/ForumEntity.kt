@@ -50,4 +50,24 @@ data class ForumEntity(
     @ColumnInfo(name = "threadNum", defaultValue = "0") val threadNum: Int = 0,
     /** 等级名，如「日以继日」 */
     @ColumnInfo(name = "levelName", defaultValue = "") val levelName: String = "",
-)
+    /**
+     * 连续签到天数，**只缓存服务端返回的原始值**，不做本地推算。
+     *
+     * 数据来源（2026-12-11 实测，两条都是按吧维度）：
+     *  - 官方批量签成功：`/c/c/forum/msign` → `info[].sign_day_count`
+     *  - 单个签成功：    `/c/c/forum/sign`  → `user_info.cont_sign_num`
+     *
+     * 不是所有吧都有值：`forumGuide` 根本没这个字段，`getforumlist` 只覆盖
+     * 官方批量签那 50 个。因此这个值**只在一次完整签到跑完后才完整**，
+     * 中途被杀、或者当天没签，都会是 [UNKNOWN_DAYS]。
+     *
+     * 用 -1 而不是 0 表示"未知"：0 天是合法的（漏签清零），
+     * 显示成 0 会让人以为"今天没签到就算 0 天"，属于误导。
+     */
+    @ColumnInfo(name = "contSignDays", defaultValue = "-1") val contSignDays: Int = UNKNOWN_DAYS,
+) {
+    companion object {
+        /** 尚未拿到服务端的连续天数 */
+        const val UNKNOWN_DAYS = -1
+    }
+}

@@ -137,26 +137,51 @@ class SignService : Service() {
 
     // ---------------- 通知 ----------------
 
+    /**
+     * 前台服务类型：API 34 起要求显式声明，用字面量 `0x40000000`（SPECIAL_USE）。
+     * 该常量是 API 34 才加入的，编译到较低 compileSdk 时符号不存在，
+     * 所以不引 `ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE`，运行期判断版本即可。
+     */
+    private fun fgsType(): Int =
+        if (Build.VERSION.SDK_INT >= 34) FGS_TYPE_SPECIAL_USE else 0
+
     private fun startForegroundCompat() {
         val notification = buildNotification(
             title = "正在签到",
             text = "准备中…",
             ongoing = true,
         )
-        // 用字面量而非 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE：
-        // 该常量是 API 34 才加入的，编译到较低 compileSdk 时符号不存在。
-        // 0x40000000 就是 SPECIAL_USE 的值，运行期才判断版本，编译期无需依赖新符号。
-        val specialUse = if (Build.VERSION.SDK_INT >= 34) FGS_TYPE_SPECIAL_USE else 0
         ServiceCompat.startForeground(
             this,
             App.NOTIFICATION_ID_PROGRESS,
             notification,
-            specialUse,
+            fgsType(),
         )
     }
 
+    /**
+     * 退出前台服务并**清除**进度通知。
+     *
+     * 必须用 `STOP_FOREGROUND_REMOVE` 而不是 `STOP_FOREGROUND_DETACH`：
+     * DETACH 只解除前台状态、把通知留在通知栏里，结果通知随后又单独发一条，
+     * 于是「签到完成」进度通知和「签到结果」通知并排挂着 —— 用户看到两条。
+     *
+     * REMOVE 只清除由 startForeground 绑定的那条（ID = NOTIFICATION_ID_PROGRESS），
+     * 结果通知是普通 notify，不受影响。时序上 postResult 在 finally 之前执行，
+     * 这里不会误杀结果通知。
+     *
+     * 2026-12-12 实测确认：REMOVE + cancel 兜底已经能清干净。判断是否残留时
+     * 记得看 `dumpsys notification` 的**活跃区**（`mArchive=` 之前），
+     * 归档区（mArchive）里保留的是历史记录，不是还挂着的通知。
+     */
     private fun stopForegroundCompat() {
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
+        // 兜底：清掉可能由上一个被杀的进程实例残留的同 ID 通知
+        runCatching {
+            notificationManager.cancel(App.NOTIFICATION_ID_PROGRESS)
+        }
     }
 
     /** 把引擎回调翻译成通知更新 */
@@ -187,16 +212,24 @@ class SignService : Service() {
             )
         }
         override fun onFinish(summary: SignSummary) {
-            // 结果通知在 postResult 统一发，这里只更新进度文本
-            updateProgress("签到完成", summary.shortText())
+            // 这里刻意什么都不做：结果通知由 postResult 统一发一条。
+            // 曾在这里 updateProgress("签到完成", ...)，会让进度通知先闪一下
+            // 「签到完成」，与紧接着弹出的结果通知内容重复，视觉上就是两条通知。
+            // 进度通知马上会被 stopForegroundCompat() 清掉，没有更新的必要。
         }
     }
 
     private fun updateProgress(title: String, text: String) {
         runCatching {
-            notificationManager.notify(
+            // 用 startForeground 更新而不是 notificationManager.notify()：
+            // 这样这条通知始终保持「前台服务通知」的语义（flags 里带
+            // FOREGROUND_SERVICE），符合 Android 14 对 FGS 通知的要求。
+            // startForeground 是幂等的，重复调用等价于更新同一条通知的内容。
+            ServiceCompat.startForeground(
+                this,
                 App.NOTIFICATION_ID_PROGRESS,
                 buildNotification(title, text, ongoing = true),
+                fgsType(),
             )
         }
     }
@@ -226,7 +259,15 @@ class SignService : Service() {
         }
     }
 
-    private fun resultNotificationId(): Int = (System.currentTimeMillis() and 0x7FFFFFFF).toInt()
+    /**
+     * 结果通知用固定 ID。
+     *
+     * 曾用 `System.currentTimeMillis()`，注释理由是「避免多次结果互相覆盖」。
+     * 代价是每签一次就在通知栏堆一条，一个月能攒出几十条，用户要逐条划掉。
+     * 固定 ID 下新结果覆盖旧结果，通知栏永远最多一条 —— 签到的结果本来就是
+     * 「今天签成没签成」，只有最新一次有意义。
+     */
+    private fun resultNotificationId(): Int = App.NOTIFICATION_ID_RESULT
 
     private fun buildNotification(
         title: String,
@@ -272,6 +313,9 @@ class SignService : Service() {
     companion object {
         const val EXTRA_ACCOUNT_ID = "account_id"
         const val ACTION_START = "cn.crux92.tiebasign.action.START_SIGN"
+
+        /** 请求停止当前签到 */
+        const val ACTION_STOP = "cn.crux92.tiebasign.action.STOP_SIGN"
 
         /** 启动被拒时广播，UI 收到后提示用户 */
         const val ACTION_START_REJECTED = "cn.crux92.tiebasign.action.START_REJECTED"
@@ -321,5 +365,15 @@ class SignService : Service() {
                 false
             }
         }
+
+        /**
+         * 请求停止当前签到。
+         *
+         * 只置进程内标记，引擎会在「下一个吧开始前」跳出循环并正常收尾落库，
+         * 不会丢掉已经签成功的记录。
+         *
+         * 不走 `stopService`：那会直接 cancel 协程，本轮结果全丢。
+         */
+        fun stop(): Boolean = SignRunState.requestStop()
     }
 }

@@ -129,18 +129,77 @@ class SignEngine(private val ports: SignPorts) {
         // 而不是「扣除批量后的剩余数」—— 后者会让用户看到「正在签到 1/3」，
         // 但实际关注了 53 个吧，容易误解成跳过了一大半。
         var msignHandled = 0
+
+        /**
+         * 本轮收集到的连续签到天数，forumId → 天数。
+         *
+         * 只有签到响应里才有这个值：批量签看 `sign_day_count`，
+         * 单个签看 `cont_sign_num`。没签成功的吧不会出现在这里，
+         * 快照落库时保留库里的旧值而不是清零。
+         */
+        val daysById = HashMap<String, Int>()
+
+        /** 本批 msign 返回的天数，供成功项取用 */
+        var batchDays = emptyMap<String, Int>()
+
         if (cfg.useOfficialMSign && remaining.isNotEmpty()) {
             val threshold = runCatching { fetchMSignThreshold(fresh) }.getOrNull()
             if (threshold != null) {
+                // 官方批量签只处理「等级最高的一批」，上限 msign_step_num（实测 50）。
+                // 超出的部分由下面的逐个签兜底 —— 这是设计如此，不是缺陷。
                 val eligible = remaining
                     .filter { it.level >= threshold.minLevel }
                     .take(threshold.maxCount)
                 if (eligible.isNotEmpty()) {
-                    val okIds = runCatching { batchSign(fresh, eligible) }.getOrNull()
-                    if (okIds != null && okIds.isNotEmpty()) {
+                    val batch = runCatching { batchSign(fresh, eligible) }
+                    val rateLimited = batch.exceptionOrNull()?.isRateLimited() == true
+                    if (rateLimited) {
+                        // 340011 实测并非只是「高峰期」—— 2026-12-12 01:50 今天已批量签过
+                        // 之后再点，同样返回 340011。真实语义更接近
+                        // 「这个账号今天这批不能再用 msign 签了」。
+                        //
+                        // 处理策略（方案 A）：
+                        //  - 若剩下的吧全部已签 → 没有可做的事，整轮正常结束（不算失败）
+                        //  - 否则**跳过批量、继续逐个签**。已签的吧会立刻返回 160002，
+                        //    几乎零成本；未签的吧能被补上，这才是用户期望的行为。
+                        //
+                        // 曾在这里无条件 aborted，导致「有未签吧也永远签不上」——
+                        // 因为每次都被限速挡在批量那一步，永远走不到逐个签。
+                        val pending = remaining.count { !it.alreadySigned }
+                        if (pending == 0) {
+                            // 全部已签：直接以「已签」收尾，不必浪费上百次请求
+                            val alreadyTotalEarly = alreadyCount + remaining.size
+                            val summary = SignSummary(
+                                uid = fresh.uid,
+                                userName = fresh.name,
+                                total = alreadyTotalEarly,
+                                success = 0,
+                                failed = 0,
+                                alreadySigned = alreadyTotalEarly,
+                                aborted = false,
+                                message = null,
+                                records = records,
+                                forums = allForums,
+                                dayKey = dayKey,
+                                startedAt = startedAt,
+                            )
+                            progress.onFinish(summary)
+                            return summary
+                        }
+                        // 有未签的吧：跳过批量，继续逐个签
+                    }
+                    val batchResult = batch.getOrNull()
+                    val okIds = batchResult?.signedIds.orEmpty()
+                    batchDays = batchResult?.days ?: emptyMap()
+                    if (okIds.isNotEmpty()) {
                         eligible.filter { it.forumId in okIds }.forEach { forum ->
                             success++
-                            records += buildRecord(fresh, dayKey, forum, SignStatus.SUCCESS)
+                            // 批量签响应里带连续天数（sign_day_count），一并收集
+                            batchDays[forum.forumId]?.let { daysById[forum.forumId] = it }
+                            records += buildRecord(
+                                fresh, dayKey, forum, SignStatus.SUCCESS,
+                                contSignDays = batchDays[forum.forumId] ?: -1,
+                            )
                         }
                         remaining = remaining.filterNot { it.forumId in okIds }
                         msignHandled = eligible.count { it.forumId in okIds }
@@ -153,8 +212,25 @@ class SignEngine(private val ports: SignPorts) {
         // 分母 = 批量签已完成的 + 剩余待签的，即本轮实际处理的全部吧
         val total = msignHandled + remaining.size
         var runtimeAlready = 0
-        remaining.forEachIndexed { index, forum ->
+
+        /**
+         * 用户中途点了「停止」。
+         *
+         * 刻意不用协程 cancel：那会丢掉本轮已经签成功的部分，用户返回界面
+         * 发现记录是空的。这里只跳出循环，让下面的统计与落库照常执行，
+         * 结果标记为「部分完成」。
+         */
+        var stoppedByUser = false
+
+        for ((index, forum) in remaining.withIndex()) {
             currentCoroutineContext().ensureActive()
+
+            // 每签一个吧之前检查一次停止标记：粒度=1 个吧，最坏等一个随机延迟
+            if (SignRunState.shouldStop()) {
+                stoppedByUser = true
+                break
+            }
+
             // 进度从批量签之后接着数，避免又从 1 开始
             progress.onForumStart(msignHandled + index, total, forum.forumName)
 
@@ -165,6 +241,9 @@ class SignEngine(private val ports: SignPorts) {
             } catch (e: Throwable) {
                 toRecord(fresh, dayKey, forum, e)
             }
+
+            // 单个签成功时响应里带 cont_sign_num，收集起来
+            daysById[forum.forumId] = record.contSignDays
 
             when (record.status) {
                 SignStatus.SUCCESS -> success++
@@ -179,7 +258,9 @@ class SignEngine(private val ports: SignPorts) {
 
         val alreadyTotal = alreadyCount + runtimeAlready
 
-        // 用本轮结果覆盖服务端标记，得到「每个吧此刻的今日状态」
+        // 用本轮结果覆盖服务端标记，得到「每个吧此刻的今日状态」。
+        // 连续天数同理：本轮拿到的写进去，没拿到的保留 [ForumTarget.UNKNOWN_DAYS]，
+        // 由落库层决定是覆盖还是沿用库里旧值。
         val statusById = records.associateBy { it.forumId }
         val forumsSnapshot = allForums.map { forum ->
             val rec = statusById[forum.forumId]
@@ -187,6 +268,7 @@ class SignEngine(private val ports: SignPorts) {
                 alreadySigned = forum.alreadySigned ||
                     rec?.status == SignStatus.SUCCESS ||
                     rec?.status == SignStatus.ALREADY_SIGNED,
+                contSignDays = daysById[forum.forumId] ?: forum.contSignDays,
             )
         }
 
@@ -198,7 +280,11 @@ class SignEngine(private val ports: SignPorts) {
             failed = failed,
             alreadySigned = alreadyTotal,
             aborted = false,
-            message = if (failed > 0) "$failed 个吧签到失败" else null,
+            message = when {
+                stoppedByUser -> "已停止：成功 $success 个，剩余未签"
+                failed > 0 -> "$failed 个吧签到失败"
+                else -> null
+            },
             records = records,
             forums = forumsSnapshot,
             dayKey = dayKey,
@@ -320,11 +406,23 @@ class SignEngine(private val ports: SignPorts) {
         return MSignThreshold(minLevel, maxCount)
     }
 
-    /** 返回本批签到成功的 forumId 集合 */
+    /**
+     * 批量签的结果。
+     *
+     * 除了「哪些吧签成功了」，还要带上 `sign_day_count` —— 连续签到天数
+     * 只有签到响应里才有，`forumGuide` 完全没有这个字段。
+     */
+    private data class BatchOutcome(
+        /** 本批签到成功的 forumId */
+        val signedIds: Set<String>,
+        /** forumId → 连续签到天数；响应里没给或解析不出的不在此列 */
+        val days: Map<String, Int>,
+    )
+
     private suspend fun batchSign(
         account: AccountEntity,
         forums: List<ForumTarget>,
-    ): Set<String> {
+    ): BatchOutcome {
         val bean = NetModule.service.mSign(
             forumIds = forums.joinToString(",") { it.forumId },
             tbs = account.tbs,
@@ -332,7 +430,36 @@ class SignEngine(private val ports: SignPorts) {
             sToken = account.sToken,
             userId = account.uid,
         )
-        return bean.info.filter { it.signed == "1" }.map { it.forumId }.toSet()
+
+        // 限速 / 风控：顶层 error_code 仍是 "0"，真实原因在 error.errno。
+        // 2026-12-10 实测高峰期返回 340011「你签得太快了」。
+        // 抛出去让上层区分「限速」和「批量签没命中」，不要静默降级成 187 个逐个签 ——
+        // 那会把一次限速放大成 187 次请求，触发更严格的风控。
+        val nestedErrno = bean.error?.errno?.trim().orEmpty()
+        if (nestedErrno.isNotEmpty() && nestedErrno != "0") {
+            val msg = bean.error?.usermsg?.takeIf { it.isNotBlank() }
+                ?: bean.error?.errmsg?.takeIf { it.isNotBlank() }
+                ?: "批量签到被拒绝（$nestedErrno）"
+            throw TiebaApiException(nestedErrno.toIntOrNull() ?: -1, msg)
+        }
+
+        // 顶层 error_code 非 0：已知的「已签」类码不算失败，交给上层按已签记录；
+        // 其余码（含把限速码放错位置的变体）一律抛出，避免静默回落逐个签。
+        // 目前没抓到这种样本，属于防御性写法 —— 见 QuietHours 的「尚未覆盖的缺口」。
+        val topCode = bean.errorCode?.trim()?.toIntOrNull()
+        if (topCode != null && topCode != 0 && topCode !in ALREADY_SIGNED_CODES) {
+            val msg = bean.error?.usermsg?.takeIf { it.isNotBlank() }
+                ?: "批量签到失败（$topCode）"
+            throw TiebaApiException(topCode, msg)
+        }
+
+        val signed = bean.info.filter { it.signed == "1" }
+        return BatchOutcome(
+            signedIds = signed.map { it.forumId }.toSet(),
+            days = signed.mapNotNull { info ->
+                info.signDayCount.toIntOrNull()?.let { info.forumId to it }
+            }.toMap(),
+        )
     }
 
     private suspend fun signOne(
@@ -361,6 +488,8 @@ class SignEngine(private val ports: SignPorts) {
         return buildRecord(
             account, dayKey, forum, SignStatus.SUCCESS,
             bonusPoint = bean.userInfo?.signBonusPoint?.toIntOrNull(),
+            // 单吧签到响应里的连续天数（按吧维度）
+            contSignDays = bean.userInfo?.contSignNum?.toIntOrNull() ?: -1,
         )
     }
 
@@ -392,6 +521,7 @@ class SignEngine(private val ports: SignPorts) {
         errorCode: Int? = null,
         errorMsg: String? = null,
         bonusPoint: Int? = null,
+        contSignDays: Int = -1,
     ) = SignRecordEntity(
         uid = account.uid,
         dayKey = dayKey,
@@ -401,6 +531,7 @@ class SignEngine(private val ports: SignPorts) {
         errorCode = errorCode,
         errorMsg = errorMsg,
         bonusPoint = bonusPoint,
+        contSignDays = contSignDays,
         createdAt = System.currentTimeMillis(),
     )
 
@@ -421,11 +552,24 @@ class SignEngine(private val ports: SignPorts) {
         return ALREADY_SIGNED_HINTS.any { msg.contains(it) }
     }
 
+    /**
+     * 是否被限速 / 风控拒绝。
+     *
+     * `340011` 是 2026-12 实测的高峰期限速码（"你签得太快了"）。
+     * 官方在 0:00–1:00 的签到高峰期会整批拒绝，此时继续逐个请求只会加重风控。
+     */
+    private fun Throwable.isRateLimited(): Boolean {
+        val code = (this as? TiebaException)?.code
+        if (code != null && code in RATE_LIMIT_CODES) return true
+        val msg = message.orEmpty()
+        return RATE_LIMIT_HINTS.any { msg.contains(it) }
+    }
+
     companion object {
         private const val MAX_PAGES = 40
 
-        /** 1101 / 340006 在不同版本出现过「今天已签」语义 */
-        private val ALREADY_SIGNED_CODES = setOf(1101, 340006)
+        /** 1101 / 340006 / 160002 都出现过「今天已签」语义（160002 为 2026-12 实测） */
+        private val ALREADY_SIGNED_CODES = setOf(1101, 340006, 160002)
 
         /**
          * 服务端只用文案表达「已签」的情况。
@@ -438,6 +582,25 @@ class SignEngine(private val ports: SignPorts) {
             "已经签到",
             "已签到",
             "重复签到",
+        )
+
+        /**
+         * 批量签被服务端拒绝的码。
+         *
+         * `340011` 的文案是「你签得太快了，先看看贴子再来签吧:)」，但它**不只是**
+         * 高峰期专属：2026-12-12 实测，今天已经批量签过之后再点，01:50 同样返回
+         * 340011。所以它的语义更接近「这批吧此刻不允许用 msign 再签一次」。
+         *
+         * 命中后**不中止整轮**，而是跳过批量、继续逐个签（见 doRun 里的处理）。
+         */
+        private val RATE_LIMIT_CODES = setOf(340011)
+
+        /** 文案兜底，防止服务端改用其他码值 */
+        private val RATE_LIMIT_HINTS = listOf(
+            "签得太快",
+            "太快了",
+            "稍后再签",
+            "操作频繁",
         )
     }
 }

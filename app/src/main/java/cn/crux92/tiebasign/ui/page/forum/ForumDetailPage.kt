@@ -196,7 +196,12 @@ private fun ForumHeader(
             } else {
                 Text(
                     text = when (state.status) {
-                        SignStatus.SUCCESS, SignStatus.ALREADY_SIGNED -> "已签到"
+                        SignStatus.SUCCESS, SignStatus.ALREADY_SIGNED ->
+                            if (state.contSignDays >= 0) {
+                                "已签到 · 连续 ${state.contSignDays} 天"
+                            } else {
+                                "已签到"
+                            }
                         else -> "签到"
                     },
                     maxLines = 1,

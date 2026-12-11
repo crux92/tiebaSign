@@ -74,8 +74,9 @@ class App : Application() {
         const val CHANNEL_PROGRESS = "sign_progress"
         const val CHANNEL_RESULT = "sign_result"
 
-        /** 进度通知固定 id；结果通知用时间戳，避免多次结果互相覆盖 */
+        /** 进度通知固定 id；结果通知用它自己的固定 id，新结果覆盖旧结果 */
         const val NOTIFICATION_ID_PROGRESS = 1001
+        const val NOTIFICATION_ID_RESULT = 1002
 
         lateinit var INSTANCE: App
             private set

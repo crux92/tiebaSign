@@ -17,8 +17,12 @@ data class SignResultBean(
         val userId: String? = null,
         @SerializedName("is_sign_in")
         val isSignIn: String? = null,
+        /** 连续签到天数（按吧维度）。2026-12-11 实测：签成功返回，160002 时没有 user_info */
         @SerializedName("cont_sign_num")
         val contSignNum: String? = null,
+        /** 累计签到天数 */
+        @SerializedName("total_sign_num")
+        val totalSignNum: String? = null,
         @SerializedName("user_sign_rank")
         val userSignRank: String? = null,
         @SerializedName("sign_time")

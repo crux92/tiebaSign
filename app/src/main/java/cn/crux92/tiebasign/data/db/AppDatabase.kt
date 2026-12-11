@@ -16,7 +16,7 @@ import androidx.room.RoomDatabase
         SignRunEntity::class,
         ForumEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -85,6 +85,25 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                 db.execSQL(
                     "ALTER TABLE `forum` ADD COLUMN `levelName` TEXT NOT NULL DEFAULT ''"
+                )
+            }
+        }
+    /**
+         * v4 → v5：两张表各加一列。
+         *
+         *  - `forum.contSignDays`：服务端返回的连续签到天数，见 [ForumEntity.contSignDays]
+         *  - `sign_record.contSignDays`：签到响应里的连续天数，是回填 forum 表的数据源
+         *
+         * 存量行都填 -1（未知），不是 0 —— 0 天是合法的「漏签清零」。
+         * 下次完整签到跑完会把真实值补上，无需用户做任何操作。
+         */
+        val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `forum` ADD COLUMN `contSignDays` INTEGER NOT NULL DEFAULT -1"
+                )
+                db.execSQL(
+                    "ALTER TABLE `sign_record` ADD COLUMN `contSignDays` INTEGER NOT NULL DEFAULT -1"
                 )
             }
         }

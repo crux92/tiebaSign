@@ -18,7 +18,21 @@ data class ForumTarget(
     val threadNum: Int = 0,
     /** 等级名，如「日以继日」 */
     val levelName: String = "",
-)
+    /**
+     * 连续签到天数，来自服务端，**不做本地推算**。
+     *
+     * `forumGuide` 没有这个字段，所以拉列表时恒为 [UNKNOWN_DAYS]；
+     * 真实的连续天数只在签到响应里出现（`msign` 的 `sign_day_count` /
+     * `sign` 的 `cont_sign_num`），由 [cn.crux92.tiebasign.core.sign.SignEngine]
+     * 在签成功后回填。
+     */
+    val contSignDays: Int = UNKNOWN_DAYS,
+) {
+    companion object {
+        /** 尚未拿到服务端的连续天数。不能用 0 —— 0 天是合法值（漏签清零） */
+        const val UNKNOWN_DAYS = -1
+    }
+}
 
 /** 签到过程中的实时回调，服务层用它驱动通知 */
 interface SignProgress {

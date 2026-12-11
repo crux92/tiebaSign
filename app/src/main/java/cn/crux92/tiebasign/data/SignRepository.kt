@@ -131,9 +131,12 @@ class SignRepository(
      * 详情页签完后调用，让首页列表无需手动刷新就能反映最新状态 ——
      * 首页的状态判定以 `serverSigned` 为准，改这里即可。
      */
-    suspend fun markForumSigned(uid: String, forumId: String) {
+    suspend fun markForumSigned(uid: String, forumId: String, contSignDays: Int? = null) {
         if (uid.isBlank() || forumId.isBlank()) return
         runCatching { forumDao.markSigned(uid, forumId) }
+        if (contSignDays != null && contSignDays >= 0) {
+            runCatching { forumDao.updateContSignDays(uid, forumId, contSignDays) }
+        }
     }
 
     /**
@@ -189,6 +192,8 @@ class SignRepository(
             },
             bonusPoint = (result as? cn.crux92.tiebasign.core.sign.SingleSignResult.Success)
                 ?.bonusPoint,
+            contSignDays = (result as? cn.crux92.tiebasign.core.sign.SingleSignResult.Success)
+                ?.contSignDays ?: -1,
             createdAt = System.currentTimeMillis(),
         )
         runCatching { signDao.insertRecords(listOf(record)) }
@@ -287,6 +292,13 @@ class SignRepository(
         val unique = LinkedHashMap<String, ForumTarget>()
         forums.forEach { unique.putIfAbsent(it.forumId, it) }
 
+        // 连续天数需要继承旧值：快照是「整表替换」，但列表来源 forumGuide
+        // 没有这个字段（恒为 UNKNOWN_DAYS）。若直接写 -1，会把上次签到
+        // 收集到的真实天数抹掉。所以先读出旧值，本轮没拿到就沿用。
+        val prevDays = runCatching {
+            forumDao.getByUid(uid).associate { it.forumId to it.contSignDays }
+        }.getOrDefault(emptyMap())
+
         val now = System.currentTimeMillis()
         runCatching { forumDao.deleteByUid(uid) }
         runCatching {
@@ -306,6 +318,11 @@ class SignRepository(
                         memberCount = it.memberCount,
                         threadNum = it.threadNum,
                         levelName = it.levelName,
+                        contSignDays = if (it.contSignDays != ForumTarget.UNKNOWN_DAYS) {
+                            it.contSignDays
+                        } else {
+                            prevDays[it.forumId] ?: ForumEntity.UNKNOWN_DAYS
+                        },
                     )
                 }
             )

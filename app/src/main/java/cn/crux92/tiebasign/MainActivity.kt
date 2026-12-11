@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
 import cn.crux92.tiebasign.core.sign.DayKey
+import cn.crux92.tiebasign.core.sign.QuietHours
 import cn.crux92.tiebasign.data.Prefs
 import cn.crux92.tiebasign.data.SignRepository
 import cn.crux92.tiebasign.service.SignService
@@ -113,12 +114,29 @@ class MainActivity : ComponentActivity() {
      * 这类不一致。
      *
      * 只在冷启动（`savedInstanceState == null`）触发，避免转屏、切深色模式时误跑。
+     *
+     * ## 0:00–1:00 不自动签（转钟保护）
+     *
+     * 官方批量签在零点后的高峰期整批拒绝，实测返回 `340011「你签得太快了」`
+     * （见 [cn.crux92.tiebasign.core.sign.SignEngine] 的限速处理）。App 挂在后台
+     * 跨过零点、或被系统回收后零点出头重新拉起时，`onCreate` 会走到这里，
+     * 于是「刚过零点就自动签」——必然失败，还把当日自动签的机会用掉了。
+     *
+     * 因此高峰期只做界面重置与列表同步（保证状态不显示成昨天），
+     * **不抢占当日标记、不发起签到**。标记留着，白天首次打开仍会自动签。
      */
     private fun maybeAutoSign() {
         lifecycleScope.launch {
             // 未登录时不抢当天的名额，否则登录后当天就无法初始化了
             val account = runCatching { repository.currentAccount() }.getOrNull() ?: return@launch
             if (account.uid.isBlank() || account.bduss.isBlank()) return@launch
+
+            // ---- 零点高峰期：只刷新界面，不签、不抢标记 ----
+            if (QuietHours.isActive()) {
+                runCatching { repository.resetDailySignState(account.uid) }
+                runCatching { repository.syncForums(account) }
+                return@launch
+            }
 
             // 按「日期#账号」抢占，多账号互不干扰
             val key = "${DayKey.today()}#${account.uid}"

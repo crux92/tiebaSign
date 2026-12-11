@@ -72,4 +72,13 @@ interface ForumDao {
     /** 把单个吧标记为已签，供详情页签到后同步首页状态 */
     @Query("UPDATE forum SET serverSigned = 1 WHERE uid = :uid AND forumId = :forumId")
     suspend fun markSigned(uid: String, forumId: String)
+
+    /**
+     * 更新单个吧的连续签到天数。
+     *
+     * 详情页单吧签成功后调用：`/c/c/forum/sign` 的 `user_info.cont_sign_num`
+     * 是该吧此刻的真实值，比缓存里的更新。
+     */
+    @Query("UPDATE forum SET contSignDays = :days WHERE uid = :uid AND forumId = :forumId")
+    suspend fun updateContSignDays(uid: String, forumId: String, days: Int)
 }

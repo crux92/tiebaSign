@@ -31,6 +31,16 @@ object SignRunState {
     private val _progressText = MutableStateFlow<String?>(null)
     val progressText: StateFlow<String?> = _progressText.asStateFlow()
 
+    /**
+     * 用户是否请求了停止。
+     *
+     * 引擎在每个吧开始签名前检查它（`ensureActive` 之外的另一道闸），
+     * 命中就跳出循环、把「已处理完的部分」正常落库并给出中断提示 ——
+     * 而不是丢弃整轮结果。
+     */
+    private val _stopRequested = MutableStateFlow(false)
+    val stopRequested: StateFlow<Boolean> = _stopRequested.asStateFlow()
+
     /** 占位时刻，用于超时自愈 */
     @Volatile
     private var acquiredAt: Long = 0L
@@ -39,6 +49,7 @@ object SignRunState {
     fun markStarted() {
         _running.value = true
         _progressText.value = null
+        _stopRequested.value = false
         acquiredAt = System.currentTimeMillis()
     }
 
@@ -49,8 +60,26 @@ object SignRunState {
     fun markStopped() {
         _running.value = false
         _progressText.value = null
+        _stopRequested.value = false
         acquiredAt = 0L
     }
+
+    /**
+     * 请求停止当前签到。
+     *
+     * 只置标记、不直接取消协程：直接 cancel 会丢掉「已经签成功的那些吧」的落库，
+     * 用户回来发现记录是空的。让引擎自己走到循环边界收尾更安全。
+     *
+     * @return true 表示确实有任务在跑并已置位
+     */
+    fun requestStop(): Boolean {
+        if (!_running.value) return false
+        _stopRequested.value = true
+        return true
+    }
+
+    /** 引擎在循环里检查，命中即收尾退出 */
+    fun shouldStop(): Boolean = _stopRequested.value
 
     /**
      * 尝试独占启动。
@@ -68,6 +97,7 @@ object SignRunState {
             markStopped()
         }
         _running.value = true
+        _stopRequested.value = false
         acquiredAt = System.currentTimeMillis()
         return true
     }

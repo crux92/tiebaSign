@@ -74,6 +74,7 @@ class SingleForumSigner @Inject constructor() {
 
             SingleSignResult.Success(
                 bonusPoint = bean.userInfo?.signBonusPoint?.toIntOrNull(),
+                contSignDays = bean.userInfo?.contSignNum?.toIntOrNull(),
             )
         } catch (e: TiebaApiException) {
             val msg = e.message.orEmpty()
@@ -97,7 +98,15 @@ class SingleForumSigner @Inject constructor() {
 
 /** 单吧签到的结果 */
 sealed interface SingleSignResult {
-    data class Success(val bonusPoint: Int? = null) : SingleSignResult
+    /**
+     * @param bonusPoint 本次签到得到的经验
+     * @param contSignDays 服务端返回的连续签到天数（`cont_sign_num`），解析不出为 null
+     */
+    data class Success(
+        val bonusPoint: Int? = null,
+        val contSignDays: Int? = null,
+    ) : SingleSignResult
+
     data object AlreadySigned : SingleSignResult
     data object NeedRelogin : SingleSignResult
     data class Failure(val message: String) : SingleSignResult

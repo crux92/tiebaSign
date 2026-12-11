@@ -35,6 +35,19 @@ data class SignRecordEntity(
     val errorMsg: String? = null,
     /** 签到成功时返回的经验值（`sign_bonus_point`） */
     val bonusPoint: Int? = null,
+    /**
+     * 签到成功时服务端返回的连续签到天数（`cont_sign_num`）。
+     *
+     * 只有签成功才有真实值；失败/已签的记录为 -1（未知）。
+     * 它同时是 [cn.crux92.tiebasign.core.sign.SignEngine] 回填 `forum` 表
+     * `contSignDays` 的数据源，所以要跟着记录一起落库。
+     *
+     * 用**非空 Int = -1** 而不是可空：与 [ForumEntity.contSignDays] 的「未知」约定
+     * 保持一致，也让 Room 迁移的 `NOT NULL DEFAULT -1` 能精确匹配 schema ——
+     * 可空字段会让 Room 期望 `notNull=false`，与迁移声明冲突，启动校验直接崩。
+     */
+    @ColumnInfo(name = "contSignDays", defaultValue = "-1")
+    val contSignDays: Int = -1,
     val createdAt: Long = 0L,
 )
 

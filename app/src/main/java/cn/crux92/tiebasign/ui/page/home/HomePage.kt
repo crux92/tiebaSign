@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -153,6 +154,7 @@ fun HomePage(
                     account = account,
                     onLogin = onNavigateLogin,
                     onSign = viewModel::startSign,
+                    onStop = viewModel::stopSign,
                     running = running,
                     progressText = progressText,
                 )
@@ -270,6 +272,7 @@ private fun AccountCard(
     account: AccountEntity?,
     onLogin: () -> Unit,
     onSign: () -> Unit,
+    onStop: () -> Unit,
     running: Boolean,
     progressText: String?,
 ) {
@@ -286,6 +289,7 @@ private fun AccountCard(
                 account = account,
                 onLogin = onLogin,
                 onSign = onSign,
+                onStop = onStop,
                 running = running,
                 progressText = progressText,
             )
@@ -298,6 +302,7 @@ private fun AccountContent(
     account: AccountEntity,
     onLogin: () -> Unit,
     onSign: () -> Unit,
+    onStop: () -> Unit,
     running: Boolean,
     progressText: String?,
 ) {
@@ -360,6 +365,16 @@ private fun AccountContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            // 运行中显示停止按钮：点击后引擎在下一个吧之前收尾，已签部分保留
+            OutlinedButton(
+                onClick = onStop,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error,
+                ),
+            ) {
+                Text("停止签到")
             }
         }
     }
