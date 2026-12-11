@@ -7,6 +7,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-12
+
+### Added
+
+- **Continuous sign-in days per forum.** Each forum row and the detail page now
+  show 已签到 · 连续 N 天. The value comes from two sources, both per-forum:
+  `msign` returns `sign_day_count` for the batch it handles, `sign` returns
+  `cont_sign_num` for the single forum it signs. Forums outside the batch get
+  their number from the per-forum call, so every signed forum ends up with a
+  real value rather than a guess.
+
+  `ForumEntity` and `SignRecordEntity` gained a non-null `contSignDays` column
+  (`-1` = unknown), database goes to v5 with an additive migration on both
+  tables. The column is non-null on purpose: the migration declares
+  `NOT NULL DEFAULT -1`, and a nullable Kotlin field would fail Room's
+  post-migration schema check at runtime.
+
+  `saveForumSnapshot` keeps the previous value when the incoming snapshot has
+  none, because the forum list is fetched from `forumGuide`, which carries no
+  day count. Without that, every list refresh would erase the real number.
+
+- **Stop button.** A 停止签到 button appears while a run is in progress.
+  It sets a flag rather than cancelling the coroutine, so the engine finishes
+  the current forum and then exits the loop with the forums already signed
+  persisted. Cancelling outright would have dropped the whole run's records.
+
+### Fixed
+
+- **A rate-limited batch aborted the entire run.** `340011` used to terminate
+  the run with 高峰期无法签到, which meant that once the batch endpoint refused,
+  forums with no signature could never be signed — every retry hit the same
+  wall.
+
+  The code is also misread as a peak-hour condition: it appears at 01:50 too,
+  after the batch has already been used once today. Its real meaning is closer
+  to 「this batch cannot be signed with `msign` again right now」.
+
+  Behaviour now: if every remaining forum is already signed, the run ends
+  normally as 已签到 instead of reporting a failure; otherwise the batch is
+  skipped and the per-forum loop continues. Forums already signed return
+  `160002` immediately, so the fallback costs almost nothing.
+
+- **Progress notification left behind.** `stopForeground` used
+  `STOP_FOREGROUND_DETACH`, which detaches the notification from the service
+  but leaves it in the shade, so 签到完成 and the result notification sat side
+  by side. Now `STOP_FOREGROUND_REMOVE` plus an explicit `cancel`, and the
+  result notification has a fixed id.
+
+### Changed
+
+- **Quiet hours.** Automatic signing is skipped between 00:00 and 01:00, the
+  window where the service rejects nearly everything. Manual signing is
+  unaffected.
+
+- **Diagnostic interceptor removed.** It wrote raw responses to
+  `Android/data/.../files/diag.log` while the day-count data source was being
+  identified. Both sources are now confirmed, so the interceptor and its two
+  wiring points are gone.
+
 ## [1.4.2] - 2026-12-06
 
 ### Added
@@ -187,4 +246,3 @@ Its feature set is included in this entry.
 [1.4.2]: https://github.com/crux92/tiebaSign/compare/v1.2.1...v1.4.2
 [1.2.1]: https://github.com/crux92/tiebaSign/compare/v1.1.0...v1.2.1
 [1.1.0]: https://github.com/crux92/tiebaSign/releases/tag/v1.1.0
-

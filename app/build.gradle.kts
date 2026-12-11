@@ -49,8 +49,8 @@ android {
         minSdk = 24
         // targetSdk 不能高于 compileSdk
         targetSdk = minOf(36, sdkCompileAnInt)
-        versionCode = 9
-        versionName = "1.4.2"
+        versionCode = 10
+        versionName = "1.5.0"
 
         // specialUse 是 API 34 引入的 FGS 枚举值，compileSdk 33 下 aapt2 会拒绝它。
         manifestPlaceholders["fgsType"] =
